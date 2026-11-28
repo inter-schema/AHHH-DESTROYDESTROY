@@ -1,0 +1,9 @@
+[package]
+name = "pelican-chaos-backend"
+version = "0.1.0"
+edition = "2021"
+description = "Rust backend engine for Pelican Campus Quest Chaos Overdrive mode"
+
+[[bin]]
+name = "pelican-chaos-server"
+path = "backend/src/main.rs"

@@ -433,6 +433,8 @@ export const DEMO_ACTIONS = {
   TOGGLE_NOOGLER_HAT: "TOGGLE_NOOGLER_HAT",
   SET_QUALITY: "SET_QUALITY",
   USER_ACTIVITY: "USER_ACTIVITY",
+  TOGGLE_CHAOS_MODE: "TOGGLE_CHAOS_MODE",
+  TOGGLE_STAN_MOUNT: "TOGGLE_STAN_MOUNT",
 };
 
 export const DEMO_EVENTS = {
@@ -456,6 +458,8 @@ export const DEMO_EVENTS = {
   XRAY_TOGGLED: "demo:xray_toggled",
   QUALITY_CHANGED: "demo:quality_changed",
   AUTOTOUR_CHANGED: "demo:autotour_changed",
+  CHAOS_UPDATED: "demo:chaos_updated",
+  STAN_MOUNT_TOGGLED: "demo:stan_mount_toggled",
 };
 
 class DemoEventBus extends EventTarget {
@@ -511,6 +515,13 @@ export const state = {
   isAirborne: false,
   inSlowMoJump: false,
   boostRemainingSec: 0.0,
+  chaosEnabled: false,
+  chaosStage: 0,
+  chaosCombo: 0,
+  chaosScore: 0,
+  stanMounted: false,
+  overwaterHelicopter: false,
+  espressoOverdoseRemainingSec: 0.0,
   clusterOnline: false,
   nooglerCapUnlocked: true,
   wearNooglerHat: true,
@@ -927,6 +938,17 @@ export function dispatchAction(actionType, payload = {}) {
         }
       }
 
+      if (normalized !== "free_roam" && state.chaosEnabled) {
+        state.chaosEnabled = false;
+        state.chaosStage = 0;
+        state.chaosCombo = 0;
+        state.chaosScore = 0;
+        state.stanMounted = false;
+        state.overwaterHelicopter = false;
+        state.espressoOverdoseRemainingSec = 0.0;
+        bus.emit(DEMO_EVENTS.CHAOS_UPDATED, { enabled: false });
+      }
+
       bus.emit(DEMO_EVENTS.STATE_CHANGED, {
         state: state.currentState,
         gameMode: state.gameMode,
@@ -957,6 +979,16 @@ export function dispatchAction(actionType, payload = {}) {
       state.isAutoplay = !enableRoam;
       state.isAutoTourActive = !enableRoam;
       state.idleSec = 0.0;
+      if (!enableRoam && state.chaosEnabled) {
+        state.chaosEnabled = false;
+        state.chaosStage = 0;
+        state.chaosCombo = 0;
+        state.chaosScore = 0;
+        state.stanMounted = false;
+        state.overwaterHelicopter = false;
+        state.espressoOverdoseRemainingSec = 0.0;
+        bus.emit(DEMO_EVENTS.CHAOS_UPDATED, { enabled: false });
+      }
       if (enableRoam && state.cameraMode === "cinema") {
         state.cameraMode = "chase";
         bus.emit(DEMO_EVENTS.CAMERA_CHANGED, { cameraMode: "chase" });
@@ -1147,6 +1179,16 @@ export function dispatchAction(actionType, payload = {}) {
       state.isAutoTourActive = nextAuto;
       state.gameMode = nextAuto ? "story_autopilot" : "free_roam";
       state.currentState = nextAuto ? "play_all" : "free_roam";
+      if (nextAuto && state.chaosEnabled) {
+        state.chaosEnabled = false;
+        state.chaosStage = 0;
+        state.chaosCombo = 0;
+        state.chaosScore = 0;
+        state.stanMounted = false;
+        state.overwaterHelicopter = false;
+        state.espressoOverdoseRemainingSec = 0.0;
+        bus.emit(DEMO_EVENTS.CHAOS_UPDATED, { enabled: false });
+      }
       bus.emit(DEMO_EVENTS.AUTOPLAY_TOGGLED, { isAutoplay: state.isAutoplay, gameMode: state.gameMode });
       bus.emit(DEMO_EVENTS.FREE_ROAM_CHANGED, { freeRoam: !nextAuto, source: payload.source || "ui" });
       break;
@@ -1177,6 +1219,13 @@ export function dispatchAction(actionType, payload = {}) {
       state.glassShattered = false;
       state.glassShatterTime = -10.0;
       state.boostRemainingSec = 0.0;
+      state.chaosEnabled = false;
+      state.chaosStage = 0;
+      state.chaosCombo = 0;
+      state.chaosScore = 0;
+      state.stanMounted = false;
+      state.overwaterHelicopter = false;
+      state.espressoOverdoseRemainingSec = 0.0;
       state.inSlowMoJump = false;
       state.directorShotLabel = "";
       state.nooglerCapUnlocked = true;
@@ -1254,6 +1303,7 @@ export function dispatchAction(actionType, payload = {}) {
       if (prevCam !== "cinema") {
         bus.emit(DEMO_EVENTS.CAMERA_CHANGED, { cameraMode: "cinema" });
       }
+      bus.emit(DEMO_EVENTS.CHAOS_UPDATED, { enabled: false, reset: true });
       bus.emit(DEMO_EVENTS.CADENCE_CHANGED, { cadenceScale: 1.0 });
       bus.emit(DEMO_EVENTS.AUTOTOUR_CHANGED, { isAutoTourActive: true, idleSec: 0.0 });
       bus.emit(DEMO_EVENTS.STATE_CHANGED, {
@@ -1263,6 +1313,36 @@ export function dispatchAction(actionType, payload = {}) {
         activeClipIndex: 0,
         reset: true,
         summary,
+      });
+      break;
+    }
+
+    case DEMO_ACTIONS.TOGGLE_CHAOS_MODE: {
+      const nextChaos =
+        payload.enabled !== undefined ? Boolean(payload.enabled) : !state.chaosEnabled;
+      if (nextChaos && state.gameMode !== "free_roam") {
+        dispatchAction(DEMO_ACTIONS.SET_FREE_ROAM, {
+          enabled: true,
+          source: payload.source || "chaos",
+        });
+      }
+      state.chaosEnabled = nextChaos;
+      if (!nextChaos) {
+        state.chaosStage = 0;
+        state.stanMounted = false;
+        state.overwaterHelicopter = false;
+        state.espressoOverdoseRemainingSec = 0.0;
+      }
+      bus.emit(DEMO_EVENTS.CHAOS_UPDATED, {
+        enabled: state.chaosEnabled,
+        source: payload.source || "user",
+      });
+      break;
+    }
+
+    case DEMO_ACTIONS.TOGGLE_STAN_MOUNT: {
+      bus.emit(DEMO_EVENTS.STAN_MOUNT_TOGGLED, {
+        source: payload.source || "user",
       });
       break;
     }

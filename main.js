@@ -263,6 +263,7 @@ function syncSharedInputKeys(code, isDown) {
   else if (code === "KeyD" || code === "ArrowRight") keys.right = isDown;
   else if (code === "Space" || code === "KeyJ") keys.hop = isDown;
   else if (code === "KeyB") keys.bell = isDown;
+  else if (code === "ShiftLeft" || code === "ShiftRight") keys.sprint = isDown;
 }
 
 function attachManualActivityAndKeyboardListeners(canvas) {
@@ -358,12 +359,32 @@ function attachManualActivityAndKeyboardListeners(canvas) {
       return;
     }
 
-    if (code === "KeyB" || code === "KeyE") {
+    if (code === "KeyB") {
       state.idleSec = 0.0;
       if (nowWallMs - lastKeyboardBellWallMs > 90) {
         lastKeyboardBellWallMs = nowWallMs;
         dispatchAction(DEMO_ACTIONS.RING_BELL, { source: "keyboard" });
       }
+      return;
+    }
+
+    if (code === "KeyE") {
+      state.idleSec = 0.0;
+      if (state.gameMode === "free_roam" && state.chaosEnabled) {
+        dispatchAction(DEMO_ACTIONS.TOGGLE_STAN_MOUNT, { source: "keyboard" });
+      } else if (nowWallMs - lastKeyboardBellWallMs > 90) {
+        lastKeyboardBellWallMs = nowWallMs;
+        dispatchAction(DEMO_ACTIONS.RING_BELL, { source: "keyboard" });
+      }
+      return;
+    }
+
+    if (code === "KeyK") {
+      state.idleSec = 0.0;
+      if (state.gameMode !== "free_roam") {
+        dispatchAction(DEMO_ACTIONS.SET_FREE_ROAM, { enabled: true, source: "keyboard" });
+      }
+      dispatchAction(DEMO_ACTIONS.TOGGLE_CHAOS_MODE, { source: "keyboard" });
       return;
     }
 
@@ -455,6 +476,7 @@ function attachManualActivityAndKeyboardListeners(canvas) {
       window.__inputKeys.right = false;
       window.__inputKeys.hop = false;
       window.__inputKeys.bell = false;
+      window.__inputKeys.sprint = false;
     }
   });
 }

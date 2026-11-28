@@ -56,6 +56,7 @@ import {
   TRAINER_SPRINT_SPEC,
   evaluateTrainerSprintKinematics,
 } from "../rig/kin.js";
+import { ChaosEngine } from "../chaos/chaos_engine.ts";
 
 const FIXED_DT = 1.0 / 60.0;
 const SUB_STEPS = 8; // 8 swept sub-steps per 60Hz tick in Free Roam to prevent 2x-speed wall/curb tunneling
@@ -2092,13 +2093,16 @@ function deflectCircleFromAABB(x, z, vx, vz, radius, minX, maxX, minZ, maxZ) {
  * Resolves all static open-world boundaries (Buildings, Gradient Canopy side piers, Bay View Pond,
  * Stevens Creek water outside the bridge deck, and World Bounds) with zero-trap tangential sliding.
  */
-export function resolveOpenWorldCollisions(x, z, vx, vz, glassShattered = true) {
+export function resolveOpenWorldCollisions(x, z, vx, vz, glassShattered = true, opts = null) {
   let px = x;
   let pz = z;
   let pvx = vx;
   let pvz = vz;
   let collided = false;
   let brokeGlass = false;
+
+  const allowWaterHelicopter = Boolean(opts && opts.allowWaterHelicopter);
+  const stanMounted = Boolean(opts && opts.stanMounted);
 
   const r = PLAYER_COLLISION_RADIUS_M;
 
@@ -2130,11 +2134,12 @@ export function resolveOpenWorldCollisions(x, z, vx, vz, glassShattered = true) 
 
   // 1B. Monument Plinth Circle Colliders (Bronze Stan T-Rex `(-118, -50, R=4.55m)` & Android Bugdroid `(-118, 96, R=2.45m)`)
   const plinths = [
-    { cx: -118.0, cz: -50.0, rad: 4.55 + r },
-    { cx: -118.0, cz: 96.0, rad: 2.45 + r },
+    { cx: -118.0, cz: -50.0, rad: 4.55 + r, isStan: true },
+    { cx: -118.0, cz: 96.0, rad: 2.45 + r, isStan: false },
   ];
   for (let i = 0; i < plinths.length; i++) {
     const pl = plinths[i];
+    if (stanMounted && pl.isStan) continue;
     const dxP = px - pl.cx;
     const dzP = pz - pl.cz;
     const dP = Math.hypot(dxP, dzP);
@@ -2175,8 +2180,8 @@ export function resolveOpenWorldCollisions(x, z, vx, vz, glassShattered = true) 
     brokeGlass = true;
   }
 
-  // 3. Bay View Retention Pond (`x > 166, z in [-68, 98]`)
-  {
+  // 3. Bay View Retention Pond (`x > 166, z in [-68, 98]`) — bypassable in Water Helicopter mode
+  if (!allowWaterHelicopter) {
     const res = deflectCircleFromAABB(px, pz, pvx, pvz, r, 166.0, 245.0, -68.0, 98.0);
     if (res.hit) {
       px = res.x;
@@ -2188,7 +2193,7 @@ export function resolveOpenWorldCollisions(x, z, vx, vz, glassShattered = true) 
   }
 
   // 4. Stevens Creek Tidal Channel (`z in [-151.0, -95.2]`) outside `stevens_creek_bridge` deck
-  if (pz < -93.0 && pz > -154.0) {
+  if (!allowWaterHelicopter && pz < -93.0 && pz > -154.0) {
     const br = getStevensCreekBridgeParam(px, pz);
     const maxSafeDeck = 2.65;
     if (br.uRaw > -0.04 && br.uRaw < 1.04 && br.dPerp < 6.2) {
@@ -2436,9 +2441,17 @@ export class OpenWorldGameController {
 
     this.directorHint = evaluateDirectorHint(0.0);
     this.snapshot = null;
+    this.chaos = new ChaosEngine();
+    this._chaosHopJustPressed = false;
 
     this._bindContractBusListeners();
     this.resetToState(state.currentState || "play_all", 0.0);
+  }
+
+  registerSceneDestructibles(items) {
+    if (Array.isArray(items) && items.length > 0) {
+      this.chaos.registerSceneDestructibles(items);
+    }
   }
 
   _initFlamingos(count = 54) {
@@ -2516,6 +2529,57 @@ export class OpenWorldGameController {
         if (_activeControllerInstance && _activeControllerInstance !== this) return;
         this._applyBellWorldInteractions();
         this._triggerBeakClap("standard", state.elapsedTime);
+        if (state.gameMode === "free_roam" && this.chaos.enabled) {
+          const beamRes = this.chaos.triggerBellBeam(this.x, this.y, this.z, this.headingYaw);
+          if (beamRes.triggered) {
+            this.cameraTrauma = Math.max(this.cameraTrauma, beamRes.trauma);
+            if (this.snapshot) this.snapshot.chaos = this.chaos.snapshot;
+          }
+        }
+      },
+      opts
+    );
+
+    bus.addEventListener(
+      DEMO_EVENTS.CHAOS_UPDATED,
+      (e) => {
+        if (_activeControllerInstance && _activeControllerInstance !== this) return;
+        const en = Boolean(e.detail?.enabled);
+        this.chaos.setEnabled(en);
+        if (e.detail?.reset) {
+          this.chaos.reset();
+        }
+        if (this.snapshot && state.gameMode === "free_roam") {
+          this.snapshot.chaos = this.chaos.snapshot;
+        }
+      },
+      opts
+    );
+
+    bus.addEventListener(
+      DEMO_EVENTS.STAN_MOUNT_TOGGLED,
+      () => {
+        if (_activeControllerInstance && _activeControllerInstance !== this) return;
+        if (state.gameMode === "free_roam" && this.chaos.enabled) {
+          const res = this.chaos.toggleStanMount(this.x, this.z);
+          if (res.changed) {
+            if (res.mounted && res.x !== undefined && res.z !== undefined) {
+              this.x = res.x;
+              this.z = res.z;
+              this.headingYaw = res.yaw ?? this.headingYaw;
+              this.y = getOpenWorldTerrainHeight(this.x, this.z) + 4.35;
+              state.playerX = this.x;
+              state.playerZ = this.z;
+              state.playerHeadingYaw = this.headingYaw;
+            } else {
+              this.y = getOpenWorldTerrainHeight(this.x, this.z);
+            }
+          }
+          if (this.snapshot) {
+            this.snapshot.y = this.y;
+            this.snapshot.chaos = this.chaos.snapshot;
+          }
+        }
       },
       opts
     );
@@ -2873,8 +2937,19 @@ export class OpenWorldGameController {
       this.speedMps = Math.max(this.speedMps, 5.35);
       this._freeRoamPeelTimer = 0.85;
     }
+    if (this.chaos.enabled && this.chaos.overwaterHelicopter) {
+      this._chaosHopJustPressed = true;
+      if (emitAction) {
+        dispatchAction(DEMO_ACTIONS.BUNNY_HOP, {
+          source: "controller_internal",
+          impulse: 5.4,
+        });
+      }
+      return;
+    }
     if (!this.isAirborne && this.jumpHeightM <= 0.05) {
-      this.verticalVelMps = Math.max(3.2, Number(impulse) || 5.2);
+      const baseImp = this.chaos.enabled && this.chaos.stanState === "mounted" ? 7.4 : Number(impulse) || 5.2;
+      this.verticalVelMps = Math.max(3.2, baseImp);
       this.jumpHeightM = Math.max(this.jumpHeightM, 0.02);
       this.isAirborne = true;
       this.airFromSlowMoRamp = false;
@@ -3006,6 +3081,20 @@ export class OpenWorldGameController {
     this._boostCooldownByPad = Object.create(null);
     this._lastRampLaunchId = "";
     this._rampLaunchCooldown = 0.0;
+    this._chaosHopJustPressed = false;
+    if (normalized !== "free_roam") {
+      this.chaos.setEnabled(false);
+      this.chaos.reset();
+      state.chaosEnabled = false;
+      state.chaosStage = 0;
+      state.chaosCombo = 0;
+      state.chaosScore = 0;
+      state.stanMounted = false;
+      state.overwaterHelicopter = false;
+      state.espressoOverdoseRemainingSec = 0.0;
+    } else if (clampedT === 0.0) {
+      this.chaos.reset();
+    }
 
     this._internalStateSync = true;
     state.currentState = normalized;
@@ -4226,12 +4315,21 @@ export class OpenWorldGameController {
     const isSprint = this.keys.sprint || this.virtualInput.sprint;
     const isBoost = state.boostRemainingSec > 0.0;
     const baseCadenceScale = clamp(Number(state.cadenceScale) || 1.0, 0.35, 2.0);
-    // Wave 3 Item 3: 2x Faster Free Roam Riding Speed (`9.0 m/s` ~20.1 MPH cruise, `11.2 m/s` ~25.0 MPH Sprint, `12.4 m/s` ~27.7 MPH Espresso Boost)
-    const topSpeed = isBoost
+    // Wave 3 Item 3 + Chaos Overdrive speed scaling
+    let topSpeed = isBoost
       ? 12.4
       : isSprint
         ? 11.2
         : 9.0 * baseCadenceScale;
+    if (this.chaos.enabled) {
+      if (this.chaos.stanState === "mounted") {
+        topSpeed = isSprint ? 13.8 : 11.8;
+      } else if (this.chaos.espressoOverdoseRemainingSec > 0) {
+        topSpeed = 25.5;
+      } else if (this.chaos.overwaterHelicopter) {
+        topSpeed = isSprint || isBoost ? 20.5 : 13.5;
+      }
+    }
 
     let targetCoast = 1.0;
     const prevAbsSpeed = Math.abs(this.speedMps);
@@ -4249,7 +4347,12 @@ export class OpenWorldGameController {
       }
       const inPedalGlideRest = (this._freeRoamCruiseClock % 4.4) >= 2.8;
       targetCoast = inPedalGlideRest ? 0.0 : 1.0;
-      const accel = isBoost ? 18.5 : 12.5;
+      const accel =
+        this.chaos.enabled && this.chaos.espressoOverdoseRemainingSec > 0
+          ? 44.0
+          : isBoost
+            ? 18.5
+            : 12.5;
       this.speedMps = Math.min(topSpeed, this.speedMps + throttleCmd * accel * physDt);
     } else if (throttleCmd < -0.02) {
       this._freeRoamCruiseClock = 0.0;
@@ -4294,6 +4397,9 @@ export class OpenWorldGameController {
     const subH = physDt / SUB_STEPS;
     let totalDs = 0.0;
     const wb = BIKE_CONSTANTS.wheelbaseM;
+    const wasAirborneBeforeStep = this.isAirborne;
+    const allowWaterHelicopter = this.chaos.enabled && this.chaos.stanState !== "mounted";
+    const stanMountedNow = this.chaos.enabled && this.chaos.stanState === "mounted";
 
     for (let s = 0; s < SUB_STEPS; s++) {
       const yawRate = (this.speedMps / wb) * Math.tan(this.steerRad);
@@ -4341,7 +4447,10 @@ export class OpenWorldGameController {
       const rawZ = this.z + vz * subH;
 
       // Resolve static world walls, buildings, pond & creek
-      const col = resolveOpenWorldCollisions(rawX, rawZ, vx, vz, state.glassShattered);
+      const col = resolveOpenWorldCollisions(rawX, rawZ, vx, vz, state.glassShattered, {
+        allowWaterHelicopter,
+        stanMounted: stanMountedNow,
+      });
       let nextX = col.x;
       let nextZ = col.z;
       vx = col.vx;
@@ -4356,22 +4465,24 @@ export class OpenWorldGameController {
         dispatchAction(DEMO_ACTIONS.GLASS_SHATTERED, {});
       }
 
-      // Soft deflection against autonomous Waymo / Shuttle bumpers
-      for (let wIdx = 0; wIdx < this.waymos.length; wIdx++) {
-        const w = this.waymos[wIdx];
-        const minSep = w.vehicleType === "shuttle" ? 2.85 : 2.25;
-        const dxW = nextX - w.x;
-        const dzW = nextZ - w.z;
-        const dW = Math.hypot(dxW, dzW);
-        if (dW < minSep && dW > 1e-4) {
-          const nx = dxW / dW;
-          const nz = dzW / dW;
-          nextX = w.x + nx * minSep;
-          nextZ = w.z + nz * minSep;
-          const vn = vx * nx + vz * nz;
-          if (vn < 0.0) {
-            vx -= vn * nx;
-            vz -= vn * nz;
+      // Soft deflection against autonomous Waymo bumpers (bypassed in Chaos Mode so contacts smash Waymos!)
+      if (!this.chaos.enabled) {
+        for (let wIdx = 0; wIdx < this.waymos.length; wIdx++) {
+          const w = this.waymos[wIdx];
+          const minSep = w.vehicleType === "shuttle" ? 2.85 : 2.25;
+          const dxW = nextX - w.x;
+          const dzW = nextZ - w.z;
+          const dW = Math.hypot(dxW, dzW);
+          if (dW < minSep && dW > 1e-4) {
+            const nx = dxW / dW;
+            const nz = dzW / dW;
+            nextX = w.x + nx * minSep;
+            nextZ = w.z + nz * minSep;
+            const vn = vx * nx + vz * nz;
+            if (vn < 0.0) {
+              vx -= vn * nx;
+              vz -= vn * nz;
+            }
           }
         }
       }
@@ -4498,6 +4609,42 @@ export class OpenWorldGameController {
       glassBracePhase: this.glassBracePhase,
     });
     this.beakOpen = this.isAirborne && this.airFromSlowMoRamp ? 0.85 : 0.0;
+
+    const chaosSnap = this.chaos.step({
+      dt,
+      x: this.x,
+      y: getOpenWorldTerrainHeight(this.x, this.z),
+      z: this.z,
+      headingYaw: this.headingYaw,
+      speedMps: this.speedMps,
+      jumpHeightM: this.jumpHeightM,
+      isAirborne: this.isAirborne,
+      wasAirborne: wasAirborneBeforeStep,
+      sprint: Boolean(isSprint),
+      hopJustPressed: this._chaosHopJustPressed,
+      waymos: this.waymos,
+    });
+    this._chaosHopJustPressed = false;
+    if (chaosSnap.overwaterHelicopter) {
+      this.jumpHeightM = Math.max(this.jumpHeightM, chaosSnap.helicopterLiftY);
+      this.wingFlare = 1.0;
+    }
+    if (chaosSnap.stanMounted) {
+      this.jumpHeightM = Math.max(this.jumpHeightM, 4.35);
+    }
+    if (chaosSnap.slamPulse > 0.92) {
+      this.cameraTrauma = Math.max(this.cameraTrauma, 0.72);
+    }
+    if (chaosSnap.laserActive) {
+      this.beakOpen = 1.0;
+    }
+    state.chaosEnabled = chaosSnap.chaosEnabled;
+    state.chaosStage = chaosSnap.stage;
+    state.chaosCombo = chaosSnap.combo;
+    state.chaosScore = chaosSnap.score;
+    state.stanMounted = chaosSnap.stanMounted;
+    state.overwaterHelicopter = chaosSnap.overwaterHelicopter;
+    state.espressoOverdoseRemainingSec = chaosSnap.espressoOverdoseRemainingSec;
 
     state.inGym =
       Math.abs(this.x) <= 12.0 && this.z > GYM_BREAKOUT_CONFIG.glassPlaneZ && !state.glassShattered;
@@ -5165,6 +5312,7 @@ export class OpenWorldGameController {
       gazeTargetWorld: gaze.gazeTargetWorld,
       directorShotLabel: state.directorShotLabel,
       directorHint: this.directorHint,
+      chaos: state.gameMode === "free_roam" ? this.chaos.snapshot : null,
       waymoPositions: this.waymos,
       waymos: this.waymos,
       flamingos: this.flamingos,

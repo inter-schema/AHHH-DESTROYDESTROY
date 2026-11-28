@@ -823,6 +823,10 @@ export class PelicanRig {
       celebrationTargetWorldYaw = null,
       wearNooglerHat,
       nooglerCapUnlocked = false,
+      propellerScale = 1.0,
+      propellerOmegaOverride = null,
+      chaosAttack = "none",
+      chaosAttackPhase = 0.0,
       gbike,
     } = params;
 
@@ -1110,6 +1114,8 @@ export class PelicanRig {
         this.nooglerHatGroup.rotation.set(NOOGLER_BROW_TILT_RAD, 0, 0);
       }
       if (this.nooglerPropellerPivot) {
+        const effPropScale = THREE.MathUtils.clamp(Number(propellerScale) || 1.0, 0.5, 5.0);
+        this.nooglerPropellerPivot.scale.setScalar(effPropScale);
         const spdNorm = THREE.MathUtils.clamp((Math.max(0, Number(speedMps) || 0)) / 8.5, 0.0, 1.0);
         const aeroBoost = THREE.MathUtils.clamp(
           0.34 * pose.wingSoar.blend + 0.24 * effWingTuck + 0.16 * (Number(aeroCrouch) || 0),
@@ -1122,9 +1128,15 @@ export class PelicanRig {
           1.0
         );
         const targetRevPerSec = THREE.MathUtils.lerp(0.80, 3.00, windBlend);
-        const targetOmega = targetRevPerSec * Math.PI * 2.0;
+        const hasOmegaOverride =
+          propellerOmegaOverride !== null &&
+          propellerOmegaOverride !== undefined &&
+          Number.isFinite(Number(propellerOmegaOverride));
+        const targetOmega = hasOmegaOverride
+          ? Number(propellerOmegaOverride)
+          : targetRevPerSec * Math.PI * 2.0;
         if (dt > 0 && dt < 0.25) {
-          const dampAlpha = 1.0 - Math.exp(-dt / 0.22);
+          const dampAlpha = 1.0 - Math.exp(-dt / (hasOmegaOverride ? 0.08 : 0.22));
           this.propellerOmega += (targetOmega - this.propellerOmega) * dampAlpha;
           this.propellerAngle = (this.propellerAngle + this.propellerOmega * dt) % (Math.PI * 200);
         } else {
@@ -1195,6 +1207,12 @@ export class PelicanRig {
         _pedalWorldPos.lerp(_groundFootPos, celBlend);
         _quatTmp.slerp(_qGroundFoot, celBlend);
         _pedalUpWorld.lerp(_upVec, celBlend).normalize();
+      } else if (chaosAttack === "kick" && side === "right") {
+        const kickEnv = Math.sin(THREE.MathUtils.clamp(Number(chaosAttackPhase) || 0.0, 0.0, 1.0) * Math.PI);
+        if (kickEnv > 0.01) {
+          _groundFootPos.set(0.20, 0.56, -0.62).applyMatrix4(gbike.root.matrixWorld);
+          _pedalWorldPos.lerp(_groundFootPos, kickEnv);
+        }
       }
 
       // Lock `footGroup` directly to the exact pedal/ground target frame in `this.root` space
@@ -1301,6 +1319,13 @@ export class PelicanRig {
       const gripWorld = side === "right" ? gbike.rightGripWorld : gbike.leftGripWorld;
       const gripLocalFallback = side === "right" ? gbike.rightGripLocal : gbike.leftGripLocal;
       const hintObj = side === "right" ? pose.wingSoar.rightElbowHint : pose.wingSoar.leftElbowHint;
+      const isSlapSide =
+        (chaosAttack === "wing_left" && side === "left") ||
+        (chaosAttack === "wing_right" && side === "right");
+      const slapEnv = isSlapSide
+        ? Math.sin(THREE.MathUtils.clamp(Number(chaosAttackPhase) || 0.0, 0.0, 1.0) * Math.PI)
+        : 0.0;
+      const wingFlareSide = Math.max(flare, slapEnv);
 
       shoulderAnchor.getWorldPosition(_v1).applyMatrix4(invRoot);
       if (gripWorld) {
@@ -1309,7 +1334,7 @@ export class PelicanRig {
         _gripTargetTmp.copy(gripLocalFallback);
       }
       // Elevate carpal wrist target `+16mm` atop the rubber grip cylinder so white carpal fingers wrap cleanly over it!
-      const wingTuckClamp = effWingTuck * (1.0 - flare);
+      const wingTuckClamp = effWingTuck * (1.0 - wingFlareSide);
       _gripTargetTmp.y += 0.016 - 0.003 * wingTuckClamp;
       _gripTargetTmp.z += 0.008;
 
@@ -1337,11 +1362,16 @@ export class PelicanRig {
       if (celBlend > 1e-5) {
         _celOffsetTmp.applyQuaternion(_qCelBasis);
       }
+      if (slapEnv > 0.01) {
+        _celOffsetTmp.x -= wing.sideSign * 0.24 * slapEnv;
+        _celOffsetTmp.y += 0.16 * slapEnv;
+        _celOffsetTmp.z -= 0.46 * slapEnv;
+      }
       _v3.copy(_v1).add(_celOffsetTmp);
-      _v2.lerpVectors(_gripTargetTmp, _v3, flare);
+      _v2.lerpVectors(_gripTargetTmp, _v3, wingFlareSide);
 
       const baseHintX = hintObj.x - wing.sideSign * 0.04 * wingTuckClamp;
-      const baseHintY = hintObj.y - 0.16 * wingTuckClamp + 0.08 * surprise * flare;
+      const baseHintY = hintObj.y - 0.16 * wingTuckClamp + 0.08 * surprise * wingFlareSide;
       const baseHintZ = hintObj.z + 0.055 * wingTuckClamp;
       wing.bendHint.set(
         THREE.MathUtils.lerp(baseHintX, wing.sideSign * 0.36, celBlend),

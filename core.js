@@ -37,6 +37,10 @@ import { createMaterialLibrary, deplasticizeCampusPropMaterials } from "./scenes
 import { OpenCampusWorld } from "./scenes/open_campus_world.js";
 import { OpenWorldGameController } from "./game/world_nav_and_story.js";
 import { GameAudioEngine } from "./audio/game_audio.js";
+import { ChaosVfxAndWorldAdapter } from "./chaos/chaos_vfx_and_world.ts";
+import { ChaosAudioEngine } from "./chaos/chaos_audio.ts";
+import { ChaosHudController } from "./chaos/chaos_hud.ts";
+import { ChaosBackendClient } from "./chaos/chaos_backend_client.ts";
 import { decodePelicanHeroV3Glb as decodePelicanHeroGlb } from "./assets/glb/pelican_hero_v3_glb.js";
 import { decodeGbikeAndVehiclesV2Glb } from "./assets/glb/gbike_and_vehicles_v2_glb.js";
 import { decodeCampusCollectiblesV2Glb } from "./assets/glb/campus_collectibles_v2_glb.js";
@@ -614,7 +618,8 @@ export class DemoCore {
     this._boostEmitAccum = 0.0;
     this._prevDirectorShotId = "";
     this._burnoutActivePuffs = 0;
-    this._prevInputMirror = { up: false, down: false, left: false, right: false };
+    this._hadChaosVisuals = false;
+    this._prevInputMirror = { up: false, down: false, left: false, right: false, sprint: false };
 
     this.qualityTier = "high";
     this.maxDprForQuality = 2.0;
@@ -3222,6 +3227,10 @@ export class DemoCore {
       this.game.bindInputListeners(window);
     }
     this.audio = new GameAudioEngine();
+    this.chaosVfx = new ChaosVfxAndWorldAdapter(this.scene);
+    this.chaosAudio = new ChaosAudioEngine(this.audio);
+    this.chaosHud = new ChaosHudController();
+    this.chaosBackend = new ChaosBackendClient();
   }
 
   /**
@@ -4586,6 +4595,22 @@ diffuseColor.a *= vPuffAlpha;`
         this._clearAllParticles();
         this.audio.resetPhases();
         const snap = this.game.resetToState("play_all", 0.0);
+        this.chaosBackend?.resetSession?.();
+        if (this.chaosVfx) {
+          this.chaosVfx.updatePostWorld(
+            0.0,
+            0.0,
+            snap.x,
+            snap.y,
+            snap.z,
+            snap.headingYaw,
+            this.game.chaos.snapshot,
+            this.game.chaos.destructibles,
+            snap.waymos,
+            this.world
+          );
+          this._hadChaosVisuals = false;
+        }
         this._chaseInitialized = false;
         this.hasPrevHero = false;
         this._cameraBlending = false;
@@ -4817,17 +4842,20 @@ diffuseColor.a *= vPuffAlpha;`
       Boolean(ik.up) !== prev.up ||
       Boolean(ik.down) !== prev.down ||
       Boolean(ik.left) !== prev.left ||
-      Boolean(ik.right) !== prev.right
+      Boolean(ik.right) !== prev.right ||
+      Boolean(ik.sprint) !== prev.sprint
     ) {
       prev.up = Boolean(ik.up);
       prev.down = Boolean(ik.down);
       prev.left = Boolean(ik.left);
       prev.right = Boolean(ik.right);
+      prev.sprint = Boolean(ik.sprint);
       this.game.setVirtualInput({
         forward: prev.up,
         backward: prev.down,
         left: prev.left,
         right: prev.right,
+        sprint: prev.sprint,
       });
     }
   }
@@ -4979,6 +5007,10 @@ diffuseColor.a *= vPuffAlpha;`
           : (Number(snap.celebrationDismountBlend) || 0.0) > 1e-4 && this.camera
             ? Math.atan2(this.camera.position.x - snap.x, -(this.camera.position.z - snap.z))
             : null,
+      propellerScale: snap.chaos?.propellerScale ?? 1.0,
+      propellerOmegaOverride: snap.chaos?.propellerOmegaOverride ?? null,
+      chaosAttack: snap.chaos?.activeAttack ?? "none",
+      chaosAttackPhase: snap.chaos?.attackPhase ?? 0.0,
       gbike: this.gbike,
     });
 
@@ -5105,6 +5137,30 @@ diffuseColor.a *= vPuffAlpha;`
       this.world.syncFromSnapshot(snap, state.elapsedTime, this.camera);
     } else {
       this.world.update(dt, snap, state, this.camera);
+    }
+    if (this.chaosVfx && this.game) {
+      const placements = this.chaosVfx.tryExtractSceneDestructibles(this.world);
+      if (placements) {
+        this.game.registerSceneDestructibles(placements);
+      }
+      const chaosSnap = snap.chaos || this.game.chaos.snapshot;
+      if (snap.chaos || this._hadChaosVisuals) {
+        this.chaosVfx.updatePostWorld(
+          dilatedDt,
+          state.elapsedTime,
+          snap.x,
+          snap.y,
+          snap.z,
+          snap.headingYaw,
+          chaosSnap,
+          this.game.chaos.destructibles,
+          snap.waymos,
+          this.world
+        );
+        this._hadChaosVisuals = Boolean(
+          snap.chaos && (chaosSnap.chaosEnabled || chaosSnap.hasActiveVisualMutations)
+        );
+      }
     }
 
     // 6B. V7 Two-Tier Static (`4096`) + Dynamic (`2048`, `+-10.5m`) Shadows, World-Cohesion Uniforms & Cold-Open Macro Shallow DoF
@@ -5279,8 +5335,9 @@ diffuseColor.a *= vPuffAlpha;`
       const cRightX = Math.cos(this._chaseHeadingYaw);
       const cRightZ = Math.sin(this._chaseHeadingYaw);
 
-      const backDist = 4.65 + speedNorm * (isFreeRoamChase ? 0.52 : 0.35);
-      const upDist = 1.56 + (snap.isAirborne ? 0.16 : 0.0);
+      const stanMounted = Boolean(snap.chaos?.stanMounted);
+      const backDist = 4.65 + speedNorm * (isFreeRoamChase ? 0.52 : 0.35) + (stanMounted ? 4.2 : 0.0);
+      const upDist = 1.56 + (snap.isAirborne ? 0.16 : 0.0) + (stanMounted ? 2.6 : 0.0);
       const chaseBaseY = snap.isAirborne ? snap.groundY + snap.jumpHeightM * 0.38 : heroPos.y;
 
       _camDesiredPos.set(
@@ -5289,9 +5346,9 @@ diffuseColor.a *= vPuffAlpha;`
         heroPos.z - cFwdZ * backDist + cRightZ * 0.44
       );
       _camDesiredLook.set(
-        heroPos.x + cFwdX * 2.15,
-        chaseBaseY + 0.90 + (snap.isAirborne ? snap.jumpHeightM * 0.35 : 0.0),
-        heroPos.z + cFwdZ * 2.15
+        heroPos.x + cFwdX * (2.15 + (stanMounted ? 1.2 : 0.0)),
+        chaseBaseY + 0.90 + (snap.isAirborne ? snap.jumpHeightM * 0.35 : 0.0) + (stanMounted ? 1.4 : 0.0),
+        heroPos.z + cFwdZ * (2.15 + (stanMounted ? 1.2 : 0.0))
       );
       this._clampCameraInsideGymIfNeeded(heroPos, _camDesiredPos);
     } else {
@@ -5493,6 +5550,10 @@ diffuseColor.a *= vPuffAlpha;`
       }
     }
 
+    if ((mode === "chase" || mode === "cinema") && snap.chaos?.fovKickDeg) {
+      targetFov = Math.min(72.0, targetFov + snap.chaos.fovKickDeg);
+    }
+
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       const fovBlend = snapImmediately ? 1.0 : 1.0 - Math.exp(-10.0 * Math.max(dt, 1 / 120));
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovBlend);
@@ -5683,6 +5744,25 @@ diffuseColor.a *= vPuffAlpha;`
       afp.shorelineSkidIntensity = snap.shorelineSkidIntensity || 0.0;
       afp.verticalVelMps = snap.verticalVelMps;
       this.audio.update(safeDt, afp);
+
+      const chaosSnap = snap.chaos || this.game.chaos.snapshot;
+      if (this.chaosAudio) {
+        this.chaosAudio.update(safeDt, chaosSnap, this.game.chaos.pendingAudioCues);
+      }
+      if (this.chaosBackend && chaosSnap.chaosEnabled) {
+        void this.chaosBackend.tickSync(
+          safeDt,
+          {
+            chaosEnabled: chaosSnap.chaosEnabled,
+            speedMps: snap.speedMps,
+            overWater: chaosSnap.overwaterHelicopter,
+            stanMounted: chaosSnap.stanMounted,
+            espressoActive: chaosSnap.espressoOverdoseRemainingSec > 0,
+            events: this.game.chaos.pendingEvents,
+          },
+          (resp) => this.game.chaos.applyBackendSync(resp)
+        );
+      }
     }
 
     const skipDrawNow = Boolean(
@@ -5692,6 +5772,10 @@ diffuseColor.a *= vPuffAlpha;`
       this._wasSkippingDraw = true;
       this.camera.updateMatrixWorld(true);
     } else {
+      if (this.chaosHud && this.game) {
+        const chaosSnap = snap.chaos || this.game.chaos.snapshot;
+        this.chaosHud.update(safeDt, chaosSnap, this.game.chaos.pendingPopups);
+      }
       // 4. Matrix Invalidation Guarantee (ensures zero stale matrices!)
       this.scene.updateMatrixWorld(true);
       this.camera.updateMatrixWorld(true);

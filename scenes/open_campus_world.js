@@ -13505,27 +13505,41 @@ export class OpenCampusWorld {
       steerFL = 0.0,
       steerFR = 0.0,
       rollRad = 0.0,
-      pitchRad = 0.0
+      pitchRad = 0.0,
+      chaosOverride = null
     ) => {
       const k = activeWaymoCount++;
-      const carYawThree = yawOff - yaw;
+      const effX = chaosOverride ? chaosOverride.x : wx;
+      const effY = chaosOverride ? chaosOverride.y : wy;
+      const effZ = chaosOverride ? chaosOverride.z : wz;
+      const effYaw = chaosOverride ? chaosOverride.yaw : yaw;
+      const carYawThree = yawOff - effYaw;
       // On `+Z`-forward, `+X`-left `Waymo_Gen6_V4` chassis (`#102`): `rotation.x = +pitchRad`, `rotation.z = -rollRad`
-      _euler.set(pitchRad * spinSign, carYawThree, -rollRad * spinSign, "YXZ");
+      _euler.set(
+        (chaosOverride ? chaosOverride.rotX : 0) + pitchRad * spinSign,
+        carYawThree,
+        (chaosOverride ? chaosOverride.rotZ : 0) - rollRad * spinSign,
+        "YXZ"
+      );
       _quatCar.setFromEuler(_euler);
-      _scale.setScalar(1.0);
+      if (chaosOverride) {
+        _scale.set(chaosOverride.sx, chaosOverride.sy, chaosOverride.sz);
+      } else {
+        _scale.setScalar(1.0);
+      }
 
       // Chassis body (with damped outward cornering roll + braking/accel suspension pitch)
-      _pos.set(wx, wy, wz);
+      _pos.set(effX, effY, effZ);
       _mat4.compose(_pos, _quatCar, _scale);
       for (let b = 0; b < this.waymoBodyBatches.length; b++) {
         this.waymoBodyBatches[b].setMatrixAt(k, _mat4);
       }
 
       // Spinning Rooftop LiDAR Dome (rides pitched/rolled roof mount)
-      _pos.copy(this.waymoDomeLocalPos).applyQuaternion(_quatCar);
-      _pos.x += wx;
-      _pos.y += wy;
-      _pos.z += wz;
+      _pos.copy(this.waymoDomeLocalPos).multiply(_scale).applyQuaternion(_quatCar);
+      _pos.x += effX;
+      _pos.y += effY;
+      _pos.z += effZ;
       _quatSteer.setFromAxisAngle(_axisY, domeSpinRad);
       _quat.multiplyQuaternions(_quatCar, _quatSteer);
       _mat4.compose(_pos, _quat, _scale);
@@ -13537,10 +13551,10 @@ export class OpenCampusWorld {
       _quatSpin.setFromAxisAngle(_axisX, wheelSpinRad);
 
       for (let wIdx = 0; wIdx < lCount; wIdx++) {
-        _pos.copy(this.waymoLeftWheelOffsets[wIdx]).applyQuaternion(_quatCar);
-        _pos.x += wx;
-        _pos.y += wy;
-        _pos.z += wz;
+        _pos.copy(this.waymoLeftWheelOffsets[wIdx]).multiply(_scale).applyQuaternion(_quatCar);
+        _pos.x += effX;
+        _pos.y += effY;
+        _pos.z += effZ;
         if (wIdx === 0 && Math.abs(steerFL) > 1e-5) {
           _quatSteer.setFromAxisAngle(_axisY, -steerFL);
           _quat.multiplyQuaternions(_quatCar, _quatSteer).multiply(_quatSpin);
@@ -13554,10 +13568,10 @@ export class OpenCampusWorld {
       }
 
       for (let wIdx = 0; wIdx < rCount; wIdx++) {
-        _pos.copy(this.waymoRightWheelOffsets[wIdx]).applyQuaternion(_quatCar);
-        _pos.x += wx;
-        _pos.y += wy;
-        _pos.z += wz;
+        _pos.copy(this.waymoRightWheelOffsets[wIdx]).multiply(_scale).applyQuaternion(_quatCar);
+        _pos.x += effX;
+        _pos.y += effY;
+        _pos.z += effZ;
         if (wIdx === 0 && Math.abs(steerFR) > 1e-5) {
           _quatSteer.setFromAxisAngle(_axisY, -steerFR);
           _quat.multiplyQuaternions(_quatCar, _quatSteer).multiply(_quatSpin);
@@ -13587,22 +13601,32 @@ export class OpenCampusWorld {
       const wv = this.waymoVisuals[i];
       const ws = waymos[i];
       if (!ws) continue;
-      const wy = Number.isFinite(ws.y) ? ws.y : getOpenWorldTerrainHeight(ws.x, ws.z);
-      const distWaymo = Math.hypot(ws.x - snap.x, ws.z - snap.z);
+      const co = ws.chaosOverride || null;
+      const wx = co ? co.x : ws.x;
+      const wy = co ? co.y : (Number.isFinite(ws.y) ? ws.y : getOpenWorldTerrainHeight(ws.x, ws.z));
+      const wz = co ? co.z : ws.z;
+      const wyaw = co ? co.yaw : ws.yaw;
+      const distWaymo = Math.hypot(wx - snap.x, wz - snap.z);
       const waymoInSight =
-        (!enclosedInGym || (Math.abs(ws.x) < 52.0 && ws.z > 58.0)) &&
-        inViewCone(ws.x, ws.z, 155.0, 28.0, 0.18);
+        (!enclosedInGym || (Math.abs(wx) < 52.0 && wz > 58.0)) &&
+        inViewCone(wx, wz, 155.0, 28.0, 0.18);
 
       const useInstancedWaymo = wv.instancedIndex !== undefined && hasWaymoBatches;
       wv.root.visible = waymoInSight && !useInstancedWaymo;
       if (waymoInSight) {
-        wv.root.position.set(ws.x, wy, ws.z);
-        wv.root.rotation.y = -ws.yaw;
+        wv.root.position.set(wx, wy, wz);
+        if (co) {
+          wv.root.rotation.set(co.rotX, -wyaw, co.rotZ, "YXZ");
+          wv.root.scale.set(co.sx, co.sy, co.sz);
+        } else {
+          wv.root.rotation.set(0, -wyaw, 0, "YXZ");
+          wv.root.scale.set(1, 1, 1);
+        }
         pushVehicleShadowDecal(
-          ws.x,
-          getOpenWorldEarthHeight(ws.x, ws.z),
-          ws.z,
-          ws.yaw,
+          wx,
+          getOpenWorldEarthHeight(wx, wz),
+          wz,
+          wyaw,
           false
         );
       }
@@ -13631,7 +13655,8 @@ export class OpenCampusWorld {
           ws.steerFL ?? 0.0,
           ws.steerFR ?? 0.0,
           ws.rollRad ?? 0.0,
-          ws.pitchRad ?? 0.0
+          ws.pitchRad ?? 0.0,
+          co
         );
       } else if (waymoInSight) {
         if (wv.shadowMeshes) {
@@ -13653,32 +13678,38 @@ export class OpenCampusWorld {
     }
     for (let p = 0; p < this.parkedWaymoSpecs.length; p++) {
       const pk = this.parkedWaymoSpecs[p];
-      const distPk = Math.hypot(pk.x - snap.x, pk.z - snap.z);
+      const co = pk.chaosOverride || null;
+      const px = co ? co.x : pk.x;
+      const py = co ? co.y : pk.y;
+      const pz = co ? co.z : pk.z;
+      const pyaw = co ? co.yaw : pk.yaw;
+      const distPk = Math.hypot(px - snap.x, pz - snap.z);
       const pkInSight =
-        (!enclosedInGym || (Math.abs(pk.x) < 52.0 && pk.z > 58.0)) &&
+        (!enclosedInGym || (Math.abs(px) < 52.0 && pz > 58.0)) &&
         inViewCone(
-          pk.x,
-          pk.z,
+          px,
+          pz,
           isLowQuality ? 56.0 : 155.0,
           isLowQuality ? 14.0 : 28.0,
           0.18
         );
       if (!pkInSight) continue;
 
-      pushVehicleShadowDecal(pk.x, getOpenWorldEarthHeight(pk.x, pk.z), pk.z, pk.yaw, false);
+      pushVehicleShadowDecal(px, getOpenWorldEarthHeight(px, pz), pz, pyaw, false);
       if (hasWaymoBatches) {
         if (allowWorldShadows && distPk < 28.0) anyInstancedWaymoNearHero = true;
         pushWaymoInstancePose(
-          pk.x,
-          pk.y,
-          pk.z,
-          pk.yaw,
+          px,
+          py,
+          pz,
+          pyaw,
           simTime * 10.5 + pk.phase,
           pk.phase * 0.4,
           0.0,
           0.0,
           0.0,
-          0.0
+          0.0,
+          co
         );
       }
     }

@@ -1248,3 +1248,227 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
     display: none;
   }
 }
+
+/* ==========================================================================
+   8. CHAOS OVERDRIVE (야르 & 쌈@뽕) HUD, SPEED LINES, FEVER BORDER & POPUPS
+   ========================================================================== */
+
+.chaos-speed-lines {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  opacity: 0;
+  background: repeating-conic-gradient(
+    from 0deg at 50% 50%,
+    rgba(255, 255, 255, 0) 0deg 6deg,
+    rgba(255, 255, 255, 0.09) 6deg 7.2deg,
+    rgba(255, 255, 255, 0) 7.2deg 15deg
+  );
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 44%, black 88%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 44%, black 88%);
+  transition: opacity 0.25s ease;
+}
+
+.chaos-speed-lines.is-visible {
+  opacity: 0.72;
+}
+
+.chaos-fever-border {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 14;
+  opacity: 0;
+  box-shadow:
+    inset 0 0 0 4px rgba(234, 67, 53, 0.75),
+    inset 0 0 38px rgba(251, 188, 5, 0.45);
+  transition: opacity 0.25s ease;
+}
+
+.chaos-fever-border.is-visible {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chaos-speed-lines.is-visible {
+    animation: chaosSpeedSpin 1.8s linear infinite;
+  }
+  .chaos-fever-border.is-visible {
+    animation: chaosRainbowBorder 1.4s linear infinite;
+  }
+}
+
+@keyframes chaosSpeedSpin {
+  from { transform: scale(1.05) rotate(0deg); }
+  to { transform: scale(1.05) rotate(15deg); }
+}
+
+@keyframes chaosRainbowBorder {
+  0% { filter: hue-rotate(0deg); }
+  100% { filter: hue-rotate(360deg); }
+}
+
+.chaos-hud-panel {
+  position: fixed;
+  top: 108px;
+  left: 24px;
+  z-index: 32;
+  width: 244px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+  border: 1px solid rgba(251, 188, 5, 0.42);
+}
+
+.chaos-hud-panel[hidden] {
+  display: none !important;
+}
+
+.chaos-hud-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chaos-stage-badge {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.22);
+  color: #7DD3FC;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  white-space: nowrap;
+}
+
+.chaos-stage-badge[data-stage="2"] {
+  background: rgba(251, 188, 5, 0.24);
+  color: #FDE047;
+  border-color: rgba(251, 188, 5, 0.55);
+}
+
+.chaos-stage-badge[data-stage="3"] {
+  background: linear-gradient(90deg, rgba(234, 67, 53, 0.36), rgba(251, 188, 5, 0.36), rgba(66, 133, 244, 0.36));
+  color: #FFFFFF;
+  border-color: rgba(255, 255, 255, 0.55);
+}
+
+.chaos-combo-val {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #FACC15;
+  white-space: nowrap;
+}
+
+.chaos-score-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.chaos-score-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.chaos-score-val {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 700;
+  color: #FFFFFF;
+}
+
+.chaos-fever-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.chaos-fever-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38BDF8 0%, #FBBC05 55%, #EA4335 100%);
+  transition: width 0.08s linear;
+}
+
+.chaos-context-prompt {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #FEF08A;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  border-radius: 8px;
+  padding: 5px 8px;
+  line-height: 1.3;
+}
+
+.chaos-meme-popups {
+  position: fixed;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  max-width: min(420px, 86vw);
+}
+
+.chaos-meme-popup {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 7px 14px;
+  border-radius: 12px;
+  background: rgba(12, 16, 24, 0.90);
+  border: 2px solid #FBBC05;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  text-align: center;
+}
+
+.chaos-meme-title {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 800;
+  color: #FFFFFF;
+  letter-spacing: -0.01em;
+}
+
+.chaos-meme-sub {
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #E2E8F0;
+}
+
+.action-pill.chaos-toggle-pill.is-active {
+  background: linear-gradient(90deg, rgba(234, 67, 53, 0.45), rgba(251, 188, 5, 0.45));
+  border-color: rgba(251, 188, 5, 0.85);
+  color: #FFFFFF;
+}
+
+@media (max-width: 760px) {
+  .chaos-hud-panel {
+    top: 90px;
+    left: 12px;
+    transform: scale(0.84);
+    transform-origin: top left;
+  }
+}
+

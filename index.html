@@ -233,6 +233,26 @@
     <!-- Unoccluded Open-World Game HUD (>= 90% Viewport Clear, Pointer-Events: None Shell) -->
     <div id="hud-root" class="hud-root">
 
+      <!-- CHAOS OVERDRIVE VFX OVERLAYS & HUD PANEL -->
+      <div class="chaos-speed-lines" id="chaos-speed-lines" aria-hidden="true"></div>
+      <div class="chaos-fever-border" id="chaos-fever-border" aria-hidden="true"></div>
+      <div class="chaos-meme-popups" id="chaos-meme-popups" aria-live="polite"></div>
+
+      <aside class="chaos-hud-panel glass-dock tabular-nums" id="chaos-hud-panel" aria-label="Chaos Overdrive Telemetry" hidden>
+        <div class="chaos-hud-header">
+          <span class="chaos-stage-badge" id="chaos-stage-badge" data-stage="1">1단계 · 야르 각성</span>
+          <span class="chaos-combo-val tabular-nums" id="chaos-combo-val">x2</span>
+        </div>
+        <div class="chaos-score-row">
+          <span class="chaos-score-label">CHAOS SCORE</span>
+          <span class="chaos-score-val tabular-nums" id="chaos-score-val">0</span>
+        </div>
+        <div class="chaos-fever-track" aria-hidden="true">
+          <div class="chaos-fever-fill" id="chaos-fever-fill"></div>
+        </div>
+        <div class="chaos-context-prompt" id="chaos-context-prompt" hidden></div>
+      </aside>
+
       <!-- 1. TOP-LEFT SUPERCLUSTER TPU 8i HUD PILL -->
       <section class="hud-top-left glass-dock tabular-nums" id="supercluster-pill" aria-label="TPU 8i Supercluster Progress">
         <div class="tpu-counter-row">
@@ -512,6 +532,11 @@
           <button type="button" class="action-pill" id="btn-noogler-hat" data-demo-id="toggle-noogler-hat" aria-pressed="false" title="Toggle Noogler Propeller Hat [H]">
             <kbd class="keycap">H</kbd>
             <span>Hat</span>
+          </button>
+
+          <button type="button" class="action-pill chaos-toggle-pill" id="btn-chaos-mode" data-demo-id="toggle-chaos-mode" aria-pressed="false" title="Toggle Chaos Overdrive [K]">
+            <kbd class="keycap">K</kbd>
+            <span>Chaos</span>
           </button>
 
           <span class="actions-divider" aria-hidden="true"></span>

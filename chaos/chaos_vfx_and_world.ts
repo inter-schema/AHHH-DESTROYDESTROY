@@ -5,7 +5,7 @@ import type {
   DestructibleKind,
   SceneDestructiblePlacement,
 } from "./types.js";
-import { STAN_HOME_POS } from "./types.js";
+import { evaluateChaosAttackEnvelope } from "./types.js";
 
 export interface WorldWaymoVisual {
   root: THREE.Object3D;
@@ -65,18 +65,49 @@ export interface WorldLike {
   waymoVisuals?: WorldWaymoVisual[];
   parkedWaymoSpecs?: WorldParkedWaymoSpec[];
   stanEncounter?: {
+    monumentRig?: THREE.Object3D | null;
     nodes?: {
       body?: THREE.Object3D | null;
       plinth?: THREE.Object3D | null;
+      neckHead?: THREE.Object3D | null;
+      lowerJaw?: THREE.Object3D | null;
     };
   } | null;
 }
 
-interface TrailGhost {
+export interface StanCradleAttachmentPose {
+  x: number;
+  y: number;
+  z: number;
+  threeRotationY: number;
+  pitchRad: number;
+  rollRad: number;
+}
+
+interface WheelSparkSlot {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
   active: boolean;
   age: number;
+  maxAge: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+interface ImpactBurstParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  active: boolean;
+  age: number;
+  maxAge: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  angVx: number;
+  angVy: number;
+  angVz: number;
+  isSplinter: boolean;
 }
 
 const _pos = new THREE.Vector3();
@@ -84,6 +115,9 @@ const _euler = new THREE.Euler(0, 0, 0, "YXZ");
 const _quat = new THREE.Quaternion();
 const _scale = new THREE.Vector3(1, 1, 1);
 const _mat4 = new THREE.Matrix4();
+const _invParentMat4 = new THREE.Matrix4();
+const _worldTargetPos = new THREE.Vector3();
+const _cradleLocalPos = new THREE.Vector3();
 const _color = new THREE.Color();
 
 export class ChaosVfxAndWorldAdapter {
@@ -99,10 +133,34 @@ export class ChaosVfxAndWorldAdapter {
   private readonly laserAuraMat: THREE.MeshBasicMaterial;
   private readonly starFlash: THREE.Mesh;
   private readonly starMat: THREE.MeshBasicMaterial;
-  private readonly trailGhosts: TrailGhost[] = [];
 
-  private trailAccumSec = 0;
-  private trailCursor = 0;
+  // F-02: 24-slot Rear Wheel Contact Sparks (ground-level only, zero hero-occluding spheres!)
+  private readonly wheelSparks: WheelSparkSlot[] = [];
+  private sparkAccumSec = 0;
+  private sparkCursor = 0;
+
+  // F-03: Concept A (Golden-White Crescent Wing Slash Arc) & Concept B (Elastic Kick Motion Smear Arcs + Splinters)
+  private readonly wingSlashGroup: THREE.Group;
+  private readonly wingSlashOuterMat: THREE.MeshBasicMaterial;
+  private readonly wingSlashCoreMat: THREE.MeshBasicMaterial;
+  private readonly kickSmearGroup: THREE.Group;
+  private readonly kickSmearPrimaryMat: THREE.MeshBasicMaterial;
+  private readonly kickSmearSecondaryMat: THREE.MeshBasicMaterial;
+  private readonly impactParticles: ImpactBurstParticle[] = [];
+  private impactCursor = 0;
+  private lastAttackImpactSeq = -1;
+
+  // F-04: Stan T-Rex Option C (Tiny-Arms Comedy Cradle) attachment state
+  private readonly cradlePoseOut: StanCradleAttachmentPose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    threeRotationY: 0,
+    pitchRad: 0.16,
+    rollRad: 0,
+  };
+  private hasValidCradlePose = false;
+
   private worldExtracted = false;
   private treeBatchOffset = 0;
   private propBatchOffset = 1000;
@@ -192,21 +250,119 @@ export class ChaosVfxAndWorldAdapter {
     this.starFlash.visible = false;
     this.vfxRoot.add(this.starFlash);
 
-    // 5. 12-Slot Rainbow Afterimage Pool for 5x Espresso & Stage 3
-    const ghostGeo = new THREE.SphereGeometry(0.65, 10, 8);
-    for (let i = 0; i < 12; i++) {
+    // 5. F-02: 24-Slot Rear Wheel Contact Sparks (thin ground needles behind rear tire, Y <= 0.55m)
+    const sparkNeedleGeo = new THREE.BoxGeometry(0.032, 0.032, 0.28);
+    for (let i = 0; i < 24; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: "#4285f4",
+        color: "#fbbc05",
         transparent: true,
         opacity: 0,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      const mesh = new THREE.Mesh(ghostGeo, mat);
+      const mesh = new THREE.Mesh(sparkNeedleGeo, mat);
       mesh.visible = false;
       this.vfxRoot.add(mesh);
-      this.trailGhosts.push({ mesh, mat, active: false, age: 0 });
+      this.wheelSparks.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        maxAge: 0.24,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      });
     }
+
+    // 6. F-03 Concept A: Subtle Golden-White Crescent Wing Slash Arc (weakened so feathered wing motion takes center stage)
+    this.wingSlashGroup = new THREE.Group();
+    this.wingSlashGroup.visible = false;
+    const slashOuterGeo = new THREE.RingGeometry(1.04, 1.42, 24, 1, -Math.PI * 0.32, Math.PI * 0.64);
+    slashOuterGeo.rotateX(-Math.PI * 0.5);
+    this.wingSlashOuterMat = new THREE.MeshBasicMaterial({
+      color: "#fbbc05",
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const slashCoreGeo = new THREE.RingGeometry(1.16, 1.34, 24, 1, -Math.PI * 0.28, Math.PI * 0.56);
+    slashCoreGeo.rotateX(-Math.PI * 0.5);
+    this.wingSlashCoreMat = new THREE.MeshBasicMaterial({
+      color: "#fffbeb",
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.wingSlashGroup.add(
+      new THREE.Mesh(slashOuterGeo, this.wingSlashOuterMat),
+      new THREE.Mesh(slashCoreGeo, this.wingSlashCoreMat)
+    );
+    this.vfxRoot.add(this.wingSlashGroup);
+
+    // 7. F-03 Concept B: Double White Cartoon Kick Motion Smear Arcs
+    this.kickSmearGroup = new THREE.Group();
+    this.kickSmearGroup.visible = false;
+    const smearGeo1 = new THREE.RingGeometry(0.95, 1.32, 24, 1, -Math.PI * 0.42, Math.PI * 0.82);
+    smearGeo1.rotateX(-Math.PI * 0.5);
+    const smearGeo2 = new THREE.RingGeometry(1.38, 1.62, 24, 1, -Math.PI * 0.36, Math.PI * 0.72);
+    smearGeo2.rotateX(-Math.PI * 0.5);
+    this.kickSmearPrimaryMat = new THREE.MeshBasicMaterial({
+      color: "#ffffff",
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.kickSmearSecondaryMat = new THREE.MeshBasicMaterial({
+      color: "#fed7aa",
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const smearMesh2 = new THREE.Mesh(smearGeo2, this.kickSmearSecondaryMat);
+    smearMesh2.position.y = 0.06;
+    this.kickSmearGroup.add(new THREE.Mesh(smearGeo1, this.kickSmearPrimaryMat), smearMesh2);
+    this.vfxRoot.add(this.kickSmearGroup);
+
+    // 8. F-03 Impact Sparks (A) & Flying Wood/Debris Splinters (B) Pool (18 slots)
+    const sparkGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const splinterGeo = new THREE.BoxGeometry(0.055, 0.032, 0.26);
+    for (let i = 0; i < 18; i++) {
+      const isSplinter = i >= 9;
+      const mat = new THREE.MeshBasicMaterial({
+        color: isSplinter ? "#b45309" : "#fef08a",
+        transparent: true,
+        opacity: 0,
+        depthWrite: isSplinter,
+      });
+      const mesh = new THREE.Mesh(isSplinter ? splinterGeo : sparkGeo, mat);
+      mesh.visible = false;
+      this.vfxRoot.add(mesh);
+      this.impactParticles.push({
+        mesh,
+        mat,
+        active: false,
+        age: 0,
+        maxAge: 0.36,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        angVx: 0,
+        angVy: 0,
+        angVz: 0,
+        isSplinter,
+      });
+    }
+  }
+
+  public getStanCradleAttachmentPose(): StanCradleAttachmentPose | null {
+    return this.hasValidCradlePose ? this.cradlePoseOut : null;
   }
 
   public tryExtractSceneDestructibles(world: WorldLike | null): SceneDestructiblePlacement[] | null {
@@ -224,7 +380,6 @@ export class ChaosVfxAndWorldAdapter {
         for (let i = 0; i < trs.length; i++) {
           const tr = trs[i];
           const sc = tr.s ?? tr.scale ?? 1.0;
-          // Small & medium trees smashable; skip giant skyline trees above 1.42 scale
           if (sc > 1.42) continue;
           if (!tr._chaosOrigMat4 && tr.mat4) {
             tr._chaosOrigMat4 = new THREE.Matrix4().copy(tr.mat4);
@@ -338,6 +493,49 @@ export class ChaosVfxAndWorldAdapter {
     return placements;
   }
 
+  private spawnAttackImpactBurst(
+    kind: "wing_left" | "wing_right" | "kick",
+    tx: number,
+    ty: number,
+    tz: number,
+    heroYaw: number
+  ): void {
+    const isKick = kind === "kick";
+    const fwdX = Math.sin(heroYaw);
+    const fwdZ = -Math.cos(heroYaw);
+    const rightX = Math.cos(heroYaw);
+    const rightZ = Math.sin(heroYaw);
+    const sideSign = kind === "wing_left" ? -1 : 1;
+
+    for (let n = 0; n < 7; n++) {
+      // Pick from spark half (0..8) for wing slash A, or splinter+spark mix for kick B
+      const baseIdx = isKick ? 9 + ((this.impactCursor + n) % 9) : (this.impactCursor + n) % 9;
+      const p = this.impactParticles[baseIdx];
+      p.active = true;
+      p.age = 0;
+      p.maxAge = isKick ? 0.42 : 0.32;
+      p.mesh.visible = true;
+      p.mesh.position.set(tx, ty + 0.15 * (n % 3), tz);
+      const angle = (n / 7) * Math.PI * 1.4 - Math.PI * 0.7;
+      const speed = 5.5 + (n % 3) * 2.4;
+      const lat = Math.cos(angle) * sideSign;
+      const fwd = Math.sin(angle) + 0.4;
+      p.vx = (rightX * lat + fwdX * fwd) * speed;
+      p.vy = 2.8 + (n % 4) * 1.3;
+      p.vz = (rightZ * lat + fwdZ * fwd) * speed;
+      p.angVx = (n - 3) * 9.0;
+      p.angVy = (n % 2 === 0 ? 1 : -1) * 12.0;
+      p.angVz = (2 - n) * 8.0;
+      if (!p.isSplinter && p.mat.color) {
+        p.mat.color.set(n % 2 === 0 ? "#fffbeb" : "#fbbc05");
+      } else if (p.isSplinter && p.mat.color) {
+        p.mat.color.set(n % 2 === 0 ? "#d97706" : "#92400e");
+      }
+      p.mat.opacity = 0.95;
+    }
+    this.impactCursor = (this.impactCursor + 7) % 9;
+  }
+
   public updatePostWorld(
     dt: number,
     simTime: number,
@@ -349,7 +547,9 @@ export class ChaosVfxAndWorldAdapter {
     destructibles: ReadonlyArray<DestructibleItem>,
     waymoStates: ReadonlyArray<{ chaosOverride?: WorldParkedWaymoSpec["chaosOverride"] }> | null,
     world: WorldLike | null
-  ): void {
+  ): StanCradleAttachmentPose | null {
+    this.hasValidCradlePose = false;
+
     // 1. Water Vortex Ring
     if (snap.chaosEnabled && snap.overwaterHelicopter && snap.waterVortexIntensity > 0.05) {
       this.vortexRing.visible = true;
@@ -392,64 +592,190 @@ export class ChaosVfxAndWorldAdapter {
       this.laserGroup.visible = false;
     }
 
-    // 4. Rainbow Afterimages
-    if (snap.rainbowTrailActive) {
-      this.trailAccumSec += dt;
-      if (this.trailAccumSec >= 0.04) {
-        this.trailAccumSec = 0;
-        const slot = this.trailGhosts[this.trailCursor];
-        this.trailCursor = (this.trailCursor + 1) % this.trailGhosts.length;
-        slot.active = true;
-        slot.age = 0;
-        slot.mesh.visible = true;
-        slot.mesh.position.set(heroX, heroY + 0.95, heroZ);
-        slot.mesh.rotation.set(0, -heroYaw, 0);
-        slot.mesh.scale.set(0.85, 1.15, 1.35);
-        if (slot.mat.color) {
-          slot.mat.color.setHSL((simTime * 1.8 + this.trailCursor * 0.08) % 1.0, 0.95, 0.62);
+    // 4. F-02: Rear Wheel Contact Sparks Only (ground-level y <= 0.55m behind rear tire, ZERO central spheres!)
+    const fwdX = Math.sin(heroYaw);
+    const fwdZ = -Math.cos(heroYaw);
+    const rightX = Math.cos(heroYaw);
+    const rightZ = Math.sin(heroYaw);
+
+    if (snap.chaosEnabled && snap.rainbowTrailActive && !snap.stanMounted) {
+      this.sparkAccumSec += dt;
+      if (this.sparkAccumSec >= 0.022) {
+        this.sparkAccumSec = 0;
+        for (let k = 0; k < 2; k++) {
+          const slot = this.wheelSparks[this.sparkCursor];
+          this.sparkCursor = (this.sparkCursor + 1) % this.wheelSparks.length;
+          const sideJitter = (k === 0 ? -1 : 1) * (0.08 + (this.sparkCursor % 3) * 0.05);
+          slot.active = true;
+          slot.age = 0;
+          slot.maxAge = 0.22;
+          slot.mesh.visible = true;
+          slot.mesh.position.set(
+            heroX - fwdX * 0.78 + rightX * sideJitter,
+            heroY + 0.10,
+            heroZ - fwdZ * 0.78 + rightZ * sideJitter
+          );
+          slot.mesh.rotation.set(0.18, -heroYaw + sideJitter * 1.4, 0, "YXZ");
+          slot.vx = -fwdX * 3.8 + rightX * sideJitter * 6.5;
+          slot.vy = 0.95 + (this.sparkCursor % 3) * 0.35;
+          slot.vz = -fwdZ * 3.8 + rightZ * sideJitter * 6.5;
+          if (slot.mat.color) {
+            slot.mat.color.setHSL((simTime * 2.4 + this.sparkCursor * 0.07) % 1.0, 0.95, 0.62);
+          }
+          slot.mat.opacity = 0.88;
         }
       }
     }
-    for (let i = 0; i < this.trailGhosts.length; i++) {
-      const g = this.trailGhosts[i];
-      if (!g.active) continue;
-      g.age += dt;
-      if (g.age >= 0.42) {
-        g.active = false;
-        g.mesh.visible = false;
+    for (let i = 0; i < this.wheelSparks.length; i++) {
+      const sp = this.wheelSparks[i];
+      if (!sp.active) continue;
+      sp.age += dt;
+      if (sp.age >= sp.maxAge || !snap.chaosEnabled) {
+        sp.active = false;
+        sp.mesh.visible = false;
       } else {
-        const u = g.age / 0.42;
-        g.mat.opacity = 0.55 * (1.0 - u);
-        g.mesh.scale.setScalar(1.0 + u * 0.65);
+        const u = sp.age / sp.maxAge;
+        sp.mesh.position.x += sp.vx * dt;
+        sp.mesh.position.y = Math.min(heroY + 0.52, sp.mesh.position.y + sp.vy * dt);
+        sp.mesh.position.z += sp.vz * dt;
+        sp.vy -= 5.5 * dt;
+        sp.mat.opacity = 0.85 * (1.0 - u);
+        sp.mesh.scale.set(1.0 - u * 0.5, 1.0 - u * 0.5, 1.0 + u * 0.6);
       }
     }
 
-    // 5. Stan T-Rex Body Pose (Grounded vs Mounted vs Orbit) & Star Flash
+    // 5. F-03: Concept A (Golden Wing Slash Arc) & Concept B (Elastic Kick Motion Smear Arcs + Impact Burst)
+    if (
+      snap.chaosEnabled &&
+      snap.latestAttackImpact &&
+      snap.latestAttackImpact.seq !== this.lastAttackImpactSeq &&
+      snap.attackPhase < 0.35
+    ) {
+      this.lastAttackImpactSeq = snap.latestAttackImpact.seq;
+      this.spawnAttackImpactBurst(
+        snap.latestAttackImpact.kind,
+        snap.latestAttackImpact.targetX,
+        snap.latestAttackImpact.targetY,
+        snap.latestAttackImpact.targetZ,
+        heroYaw
+      );
+    }
+
+    const attackEnv = snap.chaosEnabled ? evaluateChaosAttackEnvelope(snap.attackPhase) : 0;
+    const isWingAttack = snap.activeAttack === "wing_left" || snap.activeAttack === "wing_right";
+    const isKickAttack = snap.activeAttack === "kick";
+
+    if (isWingAttack && attackEnv > 0.03) {
+      const sideSign = snap.activeAttack === "wing_left" ? -1 : 1;
+      this.wingSlashGroup.visible = true;
+      this.wingSlashGroup.position.set(
+        heroX + rightX * sideSign * 0.38 + fwdX * 0.14,
+        heroY + 0.88,
+        heroZ + rightZ * sideSign * 0.38 + fwdZ * 0.14
+      );
+      const sweepYaw = -heroYaw + sideSign * (-0.25 + snap.attackPhase * 0.62);
+      this.wingSlashGroup.rotation.set(0.18, sweepYaw, sideSign * -0.22, "YXZ");
+      const slashScale = 0.72 + 0.20 * attackEnv;
+      this.wingSlashGroup.scale.set(sideSign * slashScale, 1.0, slashScale);
+      this.wingSlashOuterMat.opacity = 0.22 * attackEnv;
+      this.wingSlashCoreMat.opacity = 0.32 * attackEnv;
+    } else {
+      this.wingSlashGroup.visible = false;
+    }
+
+    if (isKickAttack && attackEnv > 0.03) {
+      this.kickSmearGroup.visible = true;
+      this.kickSmearGroup.position.set(
+        heroX + rightX * 0.35 + fwdX * 0.24,
+        heroY + 0.58,
+        heroZ + rightZ * 0.35 + fwdZ * 0.24
+      );
+      const kickSweepYaw = -heroYaw + 0.25 + snap.attackPhase * 0.72;
+      this.kickSmearGroup.rotation.set(0.32, kickSweepYaw, -0.36, "YXZ");
+      const kickScale = 0.88 + 0.38 * attackEnv;
+      this.kickSmearGroup.scale.set(kickScale, 1.0, kickScale);
+      this.kickSmearPrimaryMat.opacity = 0.88 * attackEnv;
+      this.kickSmearSecondaryMat.opacity = 0.72 * attackEnv;
+    } else {
+      this.kickSmearGroup.visible = false;
+    }
+
+    for (let i = 0; i < this.impactParticles.length; i++) {
+      const p = this.impactParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.maxAge || !snap.chaosEnabled) {
+        p.active = false;
+        p.mesh.visible = false;
+      } else {
+        const u = p.age / p.maxAge;
+        p.mesh.position.x += p.vx * dt;
+        p.mesh.position.y += p.vy * dt;
+        p.mesh.position.z += p.vz * dt;
+        p.vy -= 14.0 * dt;
+        p.mesh.rotation.x += p.angVx * dt;
+        p.mesh.rotation.y += p.angVy * dt;
+        p.mesh.rotation.z += p.angVz * dt;
+        p.mat.opacity = (1.0 - u) * 0.95;
+      }
+    }
+
+    // 6. F-04: Stan T-Rex Inverse-Matrix World Sync + Option C (Tiny-Arms Comedy Cradle) Attachment Socket
     if (world?.stanEncounter?.nodes?.body) {
       const body = world.stanEncounter.nodes.body;
+      const parentRig = body.parent || world.stanEncounter.monumentRig;
       if (!this.stanOrigBodyPos) {
         this.stanOrigBodyPos = { x: body.position.x, y: body.position.y, z: body.position.z };
         this.stanOrigBodyRot = { x: body.rotation.x, y: body.rotation.y, z: body.rotation.z };
       }
 
-      if (snap.stanState === "grounded") {
+      if (!snap.chaosEnabled) {
         body.position.set(this.stanOrigBodyPos.x, this.stanOrigBodyPos.y, this.stanOrigBodyPos.z);
         if (this.stanOrigBodyRot) {
           body.rotation.set(this.stanOrigBodyRot.x, this.stanOrigBodyRot.y, this.stanOrigBodyRot.z);
         }
         body.scale.setScalar(1.0);
-      } else {
-        // Compute offset relative to Stan's plinth center (-118, 0, -50)
-        const relX = snap.stanX - STAN_HOME_POS.x;
-        const relZ = snap.stanZ - STAN_HOME_POS.z;
-        const stompBob = snap.stanState === "mounted" ? Math.abs(Math.sin(simTime * 10.5)) * 0.24 : 0;
+        body.updateMatrixWorld(true);
+      } else if (parentRig) {
+        parentRig.updateMatrixWorld(true);
+        _invParentMat4.copy(parentRig.matrixWorld).invert();
+
+        const isMounted = snap.stanState === "mounted";
+        const stompFreq = 11.5;
+        const stompBob = isMounted ? Math.abs(Math.sin(simTime * stompFreq)) * 0.26 : 0;
+        const waddleRoll = isMounted ? Math.sin(simTime * stompFreq) * 0.048 : snap.stanRotZ;
+
+        // Convert desired world position (snap.stanX, snap.stanY + stompBob, snap.stanZ) into parentRig local space!
+        _worldTargetPos.set(snap.stanX, snap.stanY + stompBob, snap.stanZ);
+        _worldTargetPos.applyMatrix4(_invParentMat4);
+
         body.position.set(
-          this.stanOrigBodyPos.x + relX,
-          this.stanOrigBodyPos.y + snap.stanY + stompBob,
-          this.stanOrigBodyPos.z + relZ
+          _worldTargetPos.x,
+          this.stanOrigBodyPos.y + _worldTargetPos.y,
+          _worldTargetPos.z
         );
-        body.rotation.set(snap.stanRotX, -snap.stanYaw, snap.stanRotZ, "YXZ");
+
+        // Stan's GLB faces +Z locally while hero headingYaw=0 faces -Z; add Math.PI and subtract parentRig.rotation.y (0.38 rad)
+        const parentYaw = parentRig.rotation?.y || 0.38;
+        const localYaw = -snap.stanYaw + Math.PI - parentYaw;
+        body.rotation.set(snap.stanRotX, localYaw, waddleRoll, "YXZ");
         body.scale.setScalar(snap.stanScale);
+        body.updateMatrixWorld(true);
+
+        // Option C (Tiny-Arms Comedy Cradle): Lock Pelican + G-Bike directly into Stan's tiny front arms cleanly outside his front ribcage!
+        if (isMounted) {
+          // Placed at z = 2.06 in front of Stan's chest/tiny hands so the bronze ribcage bars stay behind the Pelican!
+          _cradleLocalPos.set(0.0, 1.18, 2.06);
+          body.localToWorld(_cradleLocalPos);
+
+          this.cradlePoseOut.x = _cradleLocalPos.x;
+          this.cradlePoseOut.y = _cradleLocalPos.y;
+          this.cradlePoseOut.z = _cradleLocalPos.z;
+          this.cradlePoseOut.threeRotationY = -snap.stanYaw;
+          this.cradlePoseOut.pitchRad = 0.16 + Math.sin(simTime * stompFreq * 2.0) * 0.035;
+          this.cradlePoseOut.rollRad = -waddleRoll * 0.85;
+          this.hasValidCradlePose = true;
+        }
       }
     }
 
@@ -463,8 +789,8 @@ export class ChaosVfxAndWorldAdapter {
       this.starFlash.visible = false;
     }
 
-    // 6. Sync Destructibles back to World Instanced Meshes / Moving & Parked Waymos
-    if (!world) return;
+    // 7. Sync Destructibles back to World Instanced Meshes / Moving & Parked Waymos
+    if (!world) return this.getStanCradleAttachmentPose();
     let mutatedBatches = false;
 
     for (let i = 0; i < destructibles.length; i++) {
@@ -570,6 +896,8 @@ export class ChaosVfxAndWorldAdapter {
     if (mutatedBatches || snap.hasActiveVisualMutations) {
       world._cullForceRebuild = true;
     }
+
+    return this.getStanCradleAttachmentPose();
   }
 }
 

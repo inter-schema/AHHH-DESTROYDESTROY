@@ -827,8 +827,22 @@ export class PelicanRig {
       propellerOmegaOverride = null,
       chaosAttack = "none",
       chaosAttackPhase = 0.0,
+      stanMounted = false,
       gbike,
     } = params;
+
+    const evalChaosEnv = (pRaw) => {
+      const p = THREE.MathUtils.clamp(Number(pRaw) || 0.0, 0.0, 1.0);
+      if (p <= 0.0 || p >= 1.0) return 0.0;
+      if (p < 0.28) {
+        const u = p / 0.28;
+        return u * u * (3.0 - 2.0 * u);
+      }
+      if (p <= 0.58) return 1.0;
+      const u = (p - 0.58) / 0.42;
+      return 1.0 - u * u * (3.0 - 2.0 * u);
+    };
+    const chaosAttackEnv = evalChaosEnv(chaosAttackPhase);
 
     const celBlend = THREE.MathUtils.clamp(Number(celebrationDismountBlend) || 0.0, 0.0, 1.0);
     const celPhase = simTime * Math.PI * 2.0 * 0.90;
@@ -1188,6 +1202,7 @@ export class PelicanRig {
       _quatTmp.multiply(_qToeYaw);
 
       let footGroundY = _pedalWorldPos.y;
+      let kickEnvSide = 0.0;
       if (celBlend > 1e-5) {
         // Wide athletic straddle on opposite sides of the GBike (`left` on `-X_bike`, `right` on `+X_bike`),
         // clearing the low-step tube, chainguard (`z >= -0.023m`), saddle (`z >= +0.084m`), and parked cranks by > 11.5cm!
@@ -1208,16 +1223,20 @@ export class PelicanRig {
         _quatTmp.slerp(_qGroundFoot, celBlend);
         _pedalUpWorld.lerp(_upVec, celBlend).normalize();
       } else if (chaosAttack === "kick" && side === "right") {
-        const kickEnv = Math.sin(THREE.MathUtils.clamp(Number(chaosAttackPhase) || 0.0, 0.0, 1.0) * Math.PI);
-        if (kickEnv > 0.01) {
-          _groundFootPos.set(0.20, 0.56, -0.62).applyMatrix4(gbike.root.matrixWorld);
-          _pedalWorldPos.lerp(_groundFootPos, kickEnv);
+        kickEnvSide = chaosAttackEnv;
+        if (kickEnvSide > 0.01) {
+          // Concept B: Elastic high side-forward cartoon kick well clear of bike frame!
+          _groundFootPos.set(0.58, 0.72, -0.92).applyMatrix4(gbike.root.matrixWorld);
+          _pedalWorldPos.lerp(_groundFootPos, kickEnvSide);
         }
       }
 
       // Lock `footGroup` directly to the exact pedal/ground target frame in `this.root` space
       leg.footGroup.position.copy(_pedalWorldPos).applyMatrix4(invRoot);
       leg.footGroup.quaternion.copy(_qRootInv).multiply(_quatTmp);
+      // Concept B: 2.35x oversized cartoon webbed foot during Elastic Kick
+      const footCartoonScale = 1.0 + 1.35 * kickEnvSide;
+      leg.footGroup.scale.setScalar(footCartoonScale);
       leg.footGroup.updateWorldMatrix(false, true);
 
       hipAnchor.getWorldPosition(_v1).applyMatrix4(invRoot);
@@ -1235,12 +1254,10 @@ export class PelicanRig {
       }
       leg.ankleNode.getWorldPosition(_v2).applyMatrix4(invRoot);
 
-      // Avian femoral telescoping inside the plump ventral belly plumage:
-      // Keeps `this.legL1 = 0.395m` & `this.legL2 = 0.320m` intact at full standing extension while retracting
-      // the upper drumstick compactly over the crankset at top-of-stroke (`0` clamping, `0.0000mm` sole error,
-      // `14.2cm` less forward knee protrusion so knees never hairpin into the basket/down-tube!)
+      // Avian femoral telescoping inside the plump ventral belly plumage (or elastic stretch during Concept B kick!):
       const hipToAnkle = _v1.distanceTo(_v2);
-      const effLegSpan = Math.min(this.legL1 + this.legL2, Math.max(0.485, hipToAnkle * 1.045));
+      const maxLegStretch = (this.legL1 + this.legL2) * (1.0 + 0.55 * kickEnvSide);
+      const effLegSpan = Math.min(maxLegStretch, Math.max(0.485, hipToAnkle * 1.045));
       const effLegL1 = effLegSpan * 0.54;
       const effLegL2 = effLegSpan * 0.46;
 
@@ -1259,6 +1276,13 @@ export class PelicanRig {
 
       orientLimbAlongY(leg.thighGroup, ikOut.rootPos, ikOut.jointPos, this.legL1);
       orientLimbAlongY(leg.shinGroup, ikOut.jointPos, ikOut.endPos, this.legL2);
+      if (kickEnvSide > 0.01) {
+        const legSwell = 1.0 + 0.65 * kickEnvSide;
+        leg.thighGroup.scale.x *= legSwell;
+        leg.thighGroup.scale.z *= legSwell;
+        leg.shinGroup.scale.x *= legSwell * 1.15;
+        leg.shinGroup.scale.z *= legSwell * 1.15;
+      }
 
       leg.distalSoleProbe.getWorldPosition(_probeWorldPos);
       const soleErr = Math.abs(_pedalUpWorld.dot(_v3.subVectors(_probeWorldPos, _pedalWorldPos)));
@@ -1297,14 +1321,15 @@ export class PelicanRig {
     );
 
     // 5. Cambered Multi-Jointed Avian Gull-Wing Arch, Flap Stroke & Peacock-Strut Wing-Fan (`flare > 0`) + Snug Flank-Hugging Grip Lock (`flare = 0`)
-    const flare = Math.max(pose.wingSoar.blend, celBlend);
+    const stanCradleCheer = stanMounted ? 1.0 : 0.0;
+    const flare = Math.max(pose.wingSoar.blend, celBlend, stanCradleCheer);
     const usingPrimaries = Boolean(this.wings.left.hasPrimaries || this.wings.right.hasPrimaries);
     const soarL1 = THREE.MathUtils.lerp(0.315, 0.342, celBlend);
     const soarL2 = THREE.MathUtils.lerp(0.300, 0.328, celBlend);
-    const effWingL1 = usingPrimaries
+    const baseEffWingL1 = usingPrimaries
       ? THREE.MathUtils.lerp(0.242, soarL1, flare)
       : THREE.MathUtils.lerp(this.wingL1, 0.355, flare);
-    const effWingL2 = usingPrimaries
+    const baseEffWingL2 = usingPrimaries
       ? THREE.MathUtils.lerp(0.236, soarL2, flare)
       : THREE.MathUtils.lerp(this.wingL2, 0.385, flare);
 
@@ -1322,10 +1347,12 @@ export class PelicanRig {
       const isSlapSide =
         (chaosAttack === "wing_left" && side === "left") ||
         (chaosAttack === "wing_right" && side === "right");
-      const slapEnv = isSlapSide
-        ? Math.sin(THREE.MathUtils.clamp(Number(chaosAttackPhase) || 0.0, 0.0, 1.0) * Math.PI)
-        : 0.0;
+      const slapEnv = isSlapSide ? chaosAttackEnv : 0.0;
       const wingFlareSide = Math.max(flare, slapEnv);
+
+      // Concept A: Inflate striking wing reach and limb dimensions up to 2.4x!
+      const effWingL1 = baseEffWingL1 * (1.0 + 0.65 * slapEnv);
+      const effWingL2 = baseEffWingL2 * (1.0 + 0.75 * slapEnv);
 
       shoulderAnchor.getWorldPosition(_v1).applyMatrix4(invRoot);
       if (gripWorld) {
@@ -1338,17 +1365,20 @@ export class PelicanRig {
       _gripTargetTmp.y += 0.016 - 0.003 * wingTuckClamp;
       _gripTargetTmp.z += 0.008;
 
-      // Multi-jointed avian carpal target (`soarSpanFromShoulder = 0.528m < L1+L2 = 0.615m`, reachRatio ~ 0.87 -> ~136° gull arch!)
-      // + Wave 4 Peacock-Strut Dorsal Display Fan (`+0.295m` above shoulders, `±0.515m` lateral span, `+0.065m` dorsal sweep in `_qCelBasis`)!
       const soarSpanFromShoulder = wing.hasPrimaries
         ? THREE.MathUtils.lerp(0.528, 0.490, surprise)
         : 0.625;
       const surpriseBeatY =
         surprise > 0.01 ? 0.095 * surprise + Math.sin(simTime * 28.0) * 0.024 * surprise : 0.0;
+      const stanCheerWaveY =
+        stanCradleCheer > 0.01
+          ? 0.24 + Math.sin(simTime * 16.0 + (side === "left" ? 0 : 0.8)) * 0.14
+          : 0.0;
 
-      const baseOffsetX = wing.sideSign * soarSpanFromShoulder;
-      const baseOffsetY = (wing.hasPrimaries ? 0.145 : 0.175) + pose.wingSoar.beatY + surpriseBeatY;
-      const baseOffsetZ = -0.046 + pose.wingSoar.sweepZ - 0.018 * surprise;
+      const baseOffsetX = wing.sideSign * (soarSpanFromShoulder + 0.12 * stanCradleCheer);
+      const baseOffsetY =
+        (wing.hasPrimaries ? 0.145 : 0.175) + pose.wingSoar.beatY + surpriseBeatY + stanCheerWaveY;
+      const baseOffsetZ = -0.046 + pose.wingSoar.sweepZ - 0.018 * surprise - 0.14 * stanCradleCheer;
 
       const celOffsetX = wing.sideSign * (0.525 + celWaveSpan);
       const celOffsetY = 0.335 + celWaveY;
@@ -1363,9 +1393,12 @@ export class PelicanRig {
         _celOffsetTmp.applyQuaternion(_qCelBasis);
       }
       if (slapEnv > 0.01) {
-        _celOffsetTmp.x -= wing.sideSign * 0.24 * slapEnv;
-        _celOffsetTmp.y += 0.16 * slapEnv;
-        _celOffsetTmp.z -= 0.46 * slapEnv;
+        // Concept A: Deliberate, readable lateral + forward cartoon wing-slap sweep (slowed angular velocity)
+        const sweepSmooth = THREE.MathUtils.smoothstep(Number(chaosAttackPhase) || 0.0, 0.0, 0.78);
+        const sweepProgress = sweepSmooth * 1.35 - 0.52;
+        _celOffsetTmp.x += wing.sideSign * 0.56 * slapEnv;
+        _celOffsetTmp.y += 0.26 * slapEnv;
+        _celOffsetTmp.z -= (0.38 + 0.22 * sweepProgress) * slapEnv;
       }
       _v3.copy(_v1).add(_celOffsetTmp);
       _v2.lerpVectors(_gripTargetTmp, _v3, wingFlareSide);
@@ -1404,7 +1437,7 @@ export class PelicanRig {
         ikOut.jointPos,
         this.wingL1,
         wing.sideSign,
-        flare,
+        wingFlareSide,
         0.96,
         -0.06,
         0.14,
@@ -1416,12 +1449,19 @@ export class PelicanRig {
         ikOut.endPos,
         this.wingL2,
         wing.sideSign,
-        flare,
+        wingFlareSide,
         0.96,
         -0.20,
         -0.04,
         customDorsal
       );
+      if (slapEnv > 0.01) {
+        const wingThicknessScale = 1.0 + 0.85 * slapEnv;
+        wing.humerusGroup.scale.x *= wingThicknessScale;
+        wing.humerusGroup.scale.z *= wingThicknessScale;
+        wing.forewingGroup.scale.x *= wingThicknessScale * 1.15;
+        wing.forewingGroup.scale.z *= wingThicknessScale * 1.15;
+      }
 
       if (wing.hasPrimaries) {
         _foreDir.subVectors(ikOut.endPos, ikOut.jointPos);
@@ -1431,14 +1471,10 @@ export class PelicanRig {
           _foreDir.set(wing.sideSign, 0, 0);
         }
 
-        // Outer 12-feather primary fan (`Pelican_Wing_Primaries_L/R`) wrist camber:
-        //   - Ramp jump / Breakout (`surprise = 0`): cambered downward-aft gull-wing M-arch (`y = primaryDihedralRad ~ -0.18`)!
-        //   - Stan startle (`surprise > 0`): high upward V-dihedral primary spread (`y -> +0.32`) matching Look Bible Panel 4!
-        //   - Wave 4 Peacock-Strut Celebration (`celBlend > 0`): high upward/outward radial feather fan (`y ~ +0.58`) + ripple!
         const basePrimDihedralY = THREE.MathUtils.lerp(
           pose.wingSoar.primaryDihedralRad ?? -0.18,
           0.32 + 0.06 * Math.sin(simTime * 28.0 - 0.5),
-          surprise
+          Math.max(surprise, stanCradleCheer, slapEnv)
         );
         const celPrimDihedralY = 0.65 + 0.035 * Math.sin(celPhase - 0.55);
         const primDihedralY = THREE.MathUtils.lerp(basePrimDihedralY, celPrimDihedralY, celBlend);
@@ -1463,7 +1499,7 @@ export class PelicanRig {
           ikOut.jointPos.z + 0.150
         );
         _primStart1.copy(ikOut.endPos).addScaledVector(_foreDir, -0.055);
-        wing.primariesGroup.position.lerpVectors(_primStart0, _primStart1, flare);
+        wing.primariesGroup.position.lerpVectors(_primStart0, _primStart1, wingFlareSide);
 
         _foldSpanDir.set(wing.sideSign * -0.12, -0.76, 0.638).normalize();
         _foldDorsalHint.set(wing.sideSign * 0.96, 0.16, 0.22);
@@ -1483,9 +1519,15 @@ export class PelicanRig {
         if (_qFold.dot(_qSoar) < 0) {
           _qSoar.set(-_qSoar.x, -_qSoar.y, -_qSoar.z, -_qSoar.w);
         }
-        wing.primariesGroup.quaternion.slerpQuaternions(_qFold, _qSoar, flare);
+        wing.primariesGroup.quaternion.slerpQuaternions(_qFold, _qSoar, wingFlareSide);
         const soarScaleY = THREE.MathUtils.lerp(1.06, 1.15, celBlend);
-        wing.primariesGroup.scale.set(1.0, THREE.MathUtils.lerp(0.80, soarScaleY, flare), 1.0);
+        // Concept A: 2.4x dramatic primary feather fan inflation on striking wing!
+        const slapPrimaryScale = 1.0 + 1.40 * slapEnv;
+        wing.primariesGroup.scale.set(
+          slapPrimaryScale,
+          THREE.MathUtils.lerp(0.80, soarScaleY, wingFlareSide) * slapPrimaryScale,
+          slapPrimaryScale
+        );
       }
     }
 

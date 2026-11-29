@@ -5011,6 +5011,7 @@ diffuseColor.a *= vPuffAlpha;`
       propellerOmegaOverride: snap.chaos?.propellerOmegaOverride ?? null,
       chaosAttack: snap.chaos?.activeAttack ?? "none",
       chaosAttackPhase: snap.chaos?.attackPhase ?? 0.0,
+      stanMounted: Boolean(snap.chaos?.stanMounted),
       gbike: this.gbike,
     });
 
@@ -5145,7 +5146,7 @@ diffuseColor.a *= vPuffAlpha;`
       }
       const chaosSnap = snap.chaos || this.game.chaos.snapshot;
       if (snap.chaos || this._hadChaosVisuals) {
-        this.chaosVfx.updatePostWorld(
+        const cradlePose = this.chaosVfx.updatePostWorld(
           dilatedDt,
           state.elapsedTime,
           snap.x,
@@ -5157,6 +5158,23 @@ diffuseColor.a *= vPuffAlpha;`
           snap.waymos,
           this.world
         );
+        // Option C (Tiny-Arms Comedy Cradle): Lock Pelican + G-Bike directly into Stan's tiny front arms socket!
+        if (cradlePose && chaosSnap.stanMounted) {
+          this.heroAnchor.position.set(cradlePose.x, cradlePose.y, cradlePose.z);
+          this.heroAnchor.rotation.set(
+            cradlePose.pitchRad,
+            cradlePose.threeRotationY,
+            cradlePose.rollRad,
+            "YXZ"
+          );
+          this.heroAnchor.updateMatrixWorld(true);
+          if (this.heroContactShadow) {
+            this.heroContactShadow.visible = false;
+          }
+          // Re-sync camera after cradle lock so Stan + cradled Pelican are framed together without lag
+          this._updateCameraForMode(snap, snapCamera, dt);
+          this.camera.updateMatrixWorld(true);
+        }
         this._hadChaosVisuals = Boolean(
           snap.chaos && (chaosSnap.chaosEnabled || chaosSnap.hasActiveVisualMutations)
         );
@@ -5220,7 +5238,15 @@ diffuseColor.a *= vPuffAlpha;`
 
   _updateCameraForMode(snap, snapImmediately = false, dt = 1 / 60) {
     const heroPos = this.heroAnchor.position;
-    const mode = state.cameraMode || "cinema";
+    const stanMounted = Boolean(snap.chaos?.stanMounted);
+    const mode = stanMounted ? "chase" : (state.cameraMode || "cinema");
+
+    if (stanMounted !== Boolean(this._wasStanMounted)) {
+      this._wasStanMounted = stanMounted;
+      snapImmediately = true;
+      this._cameraBlending = false;
+      this._chaseInitialized = false;
+    }
 
     // Automatically trigger clean instant Director Cut when hero position jumps `> 6m` across a Chapter Vignette Cut!
     if (this.hasPrevHero && heroPos.distanceToSquared(this.prevHeroPos) > 36.0) {
@@ -5301,15 +5327,17 @@ diffuseColor.a *= vPuffAlpha;`
         .copy(heroPos)
         .addScaledVector(_heroFwd, 1.15)
         .addScaledVector(_up, 0.30);
-    } else if (mode === "chase") {
-      // --- Mode 2: `chase` (Playable Open-World Follow Cam with Creamy Telephoto Framing + Free Roam +5.5 deg Speed FOV) ---
-      const isFreeRoamChase = state.gameMode === "free_roam";
+    } else if (mode === "chase" || stanMounted) {
+      // --- Mode 2: `chase` (or automatic 3/4 Front-Side Heroic Tiny-Arms Cradle view when riding Stan T-Rex!) ---
+      const isFreeRoamChase = state.gameMode === "free_roam" || stanMounted;
       const speedNorm = isFreeRoamChase
         ? THREE.MathUtils.clamp(Math.abs(snap.speedMps) / 12.4, 0.0, 1.0)
         : THREE.MathUtils.clamp((Math.abs(snap.speedMps) - 4.2) / 3.0, 0.0, 1.0);
-      targetFov = isFreeRoamChase
-        ? 38.0 + speedNorm * 5.5
-        : 38.0 + speedNorm * 3.2 + (snap.isBoosting ? 1.8 : 0.0);
+      targetFov = stanMounted
+        ? 48.0 + speedNorm * 4.0
+        : isFreeRoamChase
+          ? 38.0 + speedNorm * 5.5
+          : 38.0 + speedNorm * 3.2 + (snap.isBoosting ? 1.8 : 0.0);
       if ((this.camera.aspect || 1.7778) < 1.35) {
         const chaseNarrow = 1.777778 / Math.max(0.45, this.camera.aspect || 1.0);
         targetFov = Math.min(
@@ -5335,21 +5363,44 @@ diffuseColor.a *= vPuffAlpha;`
       const cRightX = Math.cos(this._chaseHeadingYaw);
       const cRightZ = Math.sin(this._chaseHeadingYaw);
 
-      const stanMounted = Boolean(snap.chaos?.stanMounted);
-      const backDist = 4.65 + speedNorm * (isFreeRoamChase ? 0.52 : 0.35) + (stanMounted ? 4.2 : 0.0);
-      const upDist = 1.56 + (snap.isAirborne ? 0.16 : 0.0) + (stanMounted ? 2.6 : 0.0);
-      const chaseBaseY = snap.isAirborne ? snap.groundY + snap.jumpHeightM * 0.38 : heroPos.y;
+      if (stanMounted) {
+        // Unobstructed 3/4 Front-Side Heroic Action Tracking View:
+        // Since Stan's ribcage/spine/tail extend BEHIND heroPos, placing the camera at
+        // right = +8.6m, forward = +2.8m (in front-right of Stan's chest) and up = +4.4m
+        // guarantees zero ribcage occlusion while framing the cradled Pelican, roaring skull, and full T-Rex body!
+        const stanGroundY = snap.groundY || 0.0;
+        const stanRightDist = 8.6 + speedNorm * 0.6;
+        const stanFwdDist = 2.8 - speedNorm * 0.35;
+        const stanUpDist = 4.35;
+        _camDesiredPos.set(
+          heroPos.x + cFwdX * stanFwdDist + cRightX * stanRightDist,
+          stanGroundY + stanUpDist,
+          heroPos.z + cFwdZ * stanFwdDist + cRightZ * stanRightDist
+        );
+        _camDesiredLook.set(
+          heroPos.x - cFwdX * 0.85,
+          stanGroundY + 2.45,
+          heroPos.z - cFwdZ * 0.85
+        );
+      } else {
+        const backDist = 4.65 + speedNorm * (isFreeRoamChase ? 0.52 : 0.35);
+        const rightDist = 0.44;
+        const upDist = 1.56 + (snap.isAirborne ? 0.16 : 0.0);
+        const chaseBaseY = snap.isAirborne
+          ? snap.groundY + snap.jumpHeightM * 0.38
+          : heroPos.y;
 
-      _camDesiredPos.set(
-        heroPos.x - cFwdX * backDist + cRightX * 0.44,
-        chaseBaseY + upDist,
-        heroPos.z - cFwdZ * backDist + cRightZ * 0.44
-      );
-      _camDesiredLook.set(
-        heroPos.x + cFwdX * (2.15 + (stanMounted ? 1.2 : 0.0)),
-        chaseBaseY + 0.90 + (snap.isAirborne ? snap.jumpHeightM * 0.35 : 0.0) + (stanMounted ? 1.4 : 0.0),
-        heroPos.z + cFwdZ * (2.15 + (stanMounted ? 1.2 : 0.0))
-      );
+        _camDesiredPos.set(
+          heroPos.x - cFwdX * backDist + cRightX * rightDist,
+          chaseBaseY + upDist,
+          heroPos.z - cFwdZ * backDist + cRightZ * rightDist
+        );
+        _camDesiredLook.set(
+          heroPos.x + cFwdX * 2.15,
+          chaseBaseY + (0.90 + (snap.isAirborne ? snap.jumpHeightM * 0.35 : 0.0)),
+          heroPos.z + cFwdZ * 2.15
+        );
+      }
       this._clampCameraInsideGymIfNeeded(heroPos, _camDesiredPos);
     } else {
       // --- Mode 1: `cinema` (Director Auto-Cut Telephoto Cinematography `29°–40° FOV` from `snap.directorHint`) ---

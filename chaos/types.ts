@@ -119,6 +119,14 @@ export interface ChaosAudioCue {
   intensity: number;
 }
 
+export interface AttackImpactEvent {
+  seq: number;
+  kind: "wing_left" | "wing_right" | "kick";
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+}
+
 export interface ChaosSnapshot {
   chaosEnabled: boolean;
   stage: ChaosStage;
@@ -140,6 +148,7 @@ export interface ChaosSnapshot {
   rainbowTrailActive: boolean;
   activeAttack: AttackKind;
   attackPhase: number;
+  latestAttackImpact: AttackImpactEvent | null;
   slamPulse: number;
   slamOriginX: number;
   slamOriginY: number;
@@ -211,6 +220,26 @@ export const CHAOS_STAGE_LABELS: Readonly<Record<ChaosStage, string>> = Object.f
   2: "2단계 · 뇌절 가속",
   3: "3단계 · 쌈@뽕 FEVER",
 });
+
+/**
+ * 3-phase smooth impact envelope for deliberate 0.82s Wing-Slap (A) and Elastic Kick (B):
+ * - [0.00, 0.28]: Smooth cubic ease-out swing to peak 1.0 (reduced snap speed so wing motion reads clearly)
+ * - [0.28, 0.58]: Impact hold at 1.0 so the player clearly sees the 2.4x limb & arc at normal tour speed
+ * - [0.58, 1.00]: Smooth cubic ease-in-out return to 0.0
+ */
+export function evaluateChaosAttackEnvelope(phase: number): number {
+  const p = Math.max(0.0, Math.min(1.0, Number(phase) || 0.0));
+  if (p <= 0.0 || p >= 1.0) return 0.0;
+  if (p < 0.28) {
+    const u = p / 0.28;
+    return u * u * (3.0 - 2.0 * u);
+  }
+  if (p <= 0.58) {
+    return 1.0;
+  }
+  const u = (p - 0.58) / 0.42;
+  return 1.0 - u * u * (3.0 - 2.0 * u);
+}
 
 /**
  * Evaluates whether world coordinate `(x, z)` lies inside one of the three campus water bodies

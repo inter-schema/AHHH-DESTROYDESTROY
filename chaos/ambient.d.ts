@@ -7,6 +7,7 @@ declare module "three" {
     set(x: number, y: number, z: number): this;
     copy(v: Vector3): this;
     setScalar(s: number): this;
+    applyMatrix4(m: Matrix4): this;
   }
 
   export class Euler {
@@ -31,6 +32,7 @@ declare module "three" {
     elements: Float32Array;
     compose(position: Vector3, quaternion: Quaternion, scale: Vector3): this;
     copy(m: Matrix4): this;
+    invert(): this;
   }
 
   export class Color {
@@ -71,8 +73,26 @@ declare module "three" {
     translate(x: number, y: number, z: number): this;
   }
 
+  export class BoxGeometry extends BufferGeometry {
+    constructor(
+      width?: number,
+      height?: number,
+      depth?: number,
+      widthSegments?: number,
+      heightSegments?: number,
+      depthSegments?: number
+    );
+  }
+
   export class RingGeometry extends BufferGeometry {
-    constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
+    constructor(
+      innerRadius?: number,
+      outerRadius?: number,
+      thetaSegments?: number,
+      phiSegments?: number,
+      thetaStart?: number,
+      thetaLength?: number
+    );
   }
 
   export class CylinderGeometry extends BufferGeometry {
@@ -115,6 +135,7 @@ declare module "three" {
     remove(...objects: Object3D[]): this;
     updateMatrix(): void;
     updateMatrixWorld(force?: boolean): void;
+    localToWorld(vector: Vector3): Vector3;
   }
 
   export class Group extends Object3D {

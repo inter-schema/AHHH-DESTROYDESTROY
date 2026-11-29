@@ -2563,20 +2563,51 @@ export class OpenWorldGameController {
         if (state.gameMode === "free_roam" && this.chaos.enabled) {
           const res = this.chaos.toggleStanMount(this.x, this.z);
           if (res.changed) {
-            if (res.mounted && res.x !== undefined && res.z !== undefined) {
+            if (res.x !== undefined && res.z !== undefined) {
               this.x = res.x;
               this.z = res.z;
               this.headingYaw = res.yaw ?? this.headingYaw;
-              this.y = getOpenWorldTerrainHeight(this.x, this.z) + 4.35;
               state.playerX = this.x;
               state.playerZ = this.z;
               state.playerHeadingYaw = this.headingYaw;
+            }
+            const gndY = getOpenWorldTerrainHeight(this.x, this.z);
+            if (res.mounted) {
+              this.isAirborne = false;
+              this.jumpHeightM = 0.0;
+              this.verticalVelMps = 0.0;
+              this.y = gndY + 1.47;
+            } else if (res.catapultLaunch) {
+              const launchH = res.launchHeightM ?? 2.55;
+              const launchVy = res.launchVyMps ?? 14.2;
+              const launchSpd = res.launchSpeedMps ?? 23.5;
+              this.isAirborne = true;
+              this.airFromSlowMoRamp = false;
+              this.jumpHeightM = launchH;
+              this._airWorldY = gndY + launchH;
+              this.verticalVelMps = launchVy;
+              this.speedMps = Math.max(this.speedMps, launchSpd);
+              this.y = this._airWorldY;
+              this.cameraTrauma = Math.max(this.cameraTrauma, 0.72);
+              state.isAirborne = true;
+              state.boostRemainingSec = Math.max(state.boostRemainingSec || 0, 2.6);
+              state.isBoosting = true;
             } else {
-              this.y = getOpenWorldTerrainHeight(this.x, this.z);
+              this.jumpHeightM = 0.0;
+              this.isAirborne = false;
+              this.y = gndY;
             }
           }
           if (this.snapshot) {
+            this.snapshot.x = this.x;
             this.snapshot.y = this.y;
+            this.snapshot.z = this.z;
+            this.snapshot.headingYaw = this.headingYaw;
+            this.snapshot.yaw = this.headingYaw;
+            this.snapshot.threeRotationY = -this.headingYaw;
+            this.snapshot.isAirborne = this.isAirborne;
+            this.snapshot.jumpHeightM = this.jumpHeightM;
+            this.snapshot.speedMps = this.speedMps;
             this.snapshot.chaos = this.chaos.snapshot;
           }
         }
@@ -4630,7 +4661,7 @@ export class OpenWorldGameController {
       this.wingFlare = 1.0;
     }
     if (chaosSnap.stanMounted) {
-      this.jumpHeightM = Math.max(this.jumpHeightM, 4.35);
+      this.jumpHeightM = Math.max(this.jumpHeightM, 1.47);
     }
     if (chaosSnap.slamPulse > 0.92) {
       this.cameraTrauma = Math.max(this.cameraTrauma, 0.72);

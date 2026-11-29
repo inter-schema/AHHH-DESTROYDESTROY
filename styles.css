@@ -1250,7 +1250,7 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
 }
 
 /* ==========================================================================
-   8. CHAOS OVERDRIVE (야르 & 쌈@뽕) HUD, SPEED LINES, FEVER BORDER & POPUPS
+   8. CHAOS OVERDRIVE (야르 & 쌈@뽕) HUD, SUBTLE EDGE GLOW & TRANSLUCENT POPUPS
    ========================================================================== */
 
 .chaos-speed-lines {
@@ -1261,17 +1261,17 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   opacity: 0;
   background: repeating-conic-gradient(
     from 0deg at 50% 50%,
-    rgba(255, 255, 255, 0) 0deg 6deg,
-    rgba(255, 255, 255, 0.09) 6deg 7.2deg,
-    rgba(255, 255, 255, 0) 7.2deg 15deg
+    rgba(255, 255, 255, 0) 0deg 8deg,
+    rgba(255, 255, 255, 0.045) 8deg 9deg,
+    rgba(255, 255, 255, 0) 9deg 18deg
   );
-  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 44%, black 88%);
-  mask-image: radial-gradient(circle at 50% 50%, transparent 44%, black 88%);
-  transition: opacity 0.25s ease;
+  -webkit-mask-image: radial-gradient(circle at 50% 50%, transparent 72%, black 96%);
+  mask-image: radial-gradient(circle at 50% 50%, transparent 72%, black 96%);
+  transition: opacity 0.2s ease;
 }
 
 .chaos-speed-lines.is-visible {
-  opacity: 0.72;
+  opacity: 0.35;
 }
 
 .chaos-fever-border {
@@ -1281,9 +1281,9 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   z-index: 14;
   opacity: 0;
   box-shadow:
-    inset 0 0 0 4px rgba(234, 67, 53, 0.75),
-    inset 0 0 38px rgba(251, 188, 5, 0.45);
-  transition: opacity 0.25s ease;
+    inset 0 0 0 2px rgba(251, 188, 5, 0.48),
+    inset 0 0 22px rgba(234, 67, 53, 0.24);
+  transition: opacity 0.2s ease;
 }
 
 .chaos-fever-border.is-visible {
@@ -1291,17 +1291,9 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .chaos-speed-lines.is-visible {
-    animation: chaosSpeedSpin 1.8s linear infinite;
-  }
   .chaos-fever-border.is-visible {
-    animation: chaosRainbowBorder 1.4s linear infinite;
+    animation: chaosRainbowBorder 1.8s linear infinite;
   }
-}
-
-@keyframes chaosSpeedSpin {
-  from { transform: scale(1.05) rotate(0deg); }
-  to { transform: scale(1.05) rotate(15deg); }
 }
 
 @keyframes chaosRainbowBorder {
@@ -1314,8 +1306,11 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   top: 108px;
   left: 24px;
   z-index: 32;
-  width: 244px;
-  padding: 12px 14px;
+  min-width: 256px;
+  width: max-content;
+  max-width: min(304px, calc(100vw - 24px));
+  box-sizing: border-box;
+  padding: 12px 15px;
   border-radius: var(--radius-card);
   display: flex;
   flex-direction: column;
@@ -1332,12 +1327,12 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
 }
 
 .chaos-stage-badge {
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   padding: 3px 8px;
   border-radius: 6px;
@@ -1345,6 +1340,7 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   color: #7DD3FC;
   border: 1px solid rgba(56, 189, 248, 0.45);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chaos-stage-badge[data-stage="2"] {
@@ -1361,31 +1357,37 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
 
 .chaos-combo-val {
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
   font-weight: 700;
   color: #FACC15;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chaos-score-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: 12px;
 }
 
 .chaos-score-label {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .chaos-score-val {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 20px;
   font-weight: 700;
   color: #FFFFFF;
+  white-space: nowrap;
 }
 
 .chaos-fever-track {
@@ -1416,45 +1418,79 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
   line-height: 1.3;
 }
 
+.chaos-context-prompt.is-clickable {
+  pointer-events: auto;
+  cursor: pointer;
+  transition: transform 0.14s ease, background-color 0.14s ease;
+}
+
+.chaos-context-prompt.is-clickable:hover {
+  background: rgba(251, 191, 36, 0.28);
+  transform: translateY(-1px);
+}
+
 .chaos-meme-popups {
   position: fixed;
-  top: 96px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 35;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
+  inset: 0;
+  z-index: 31;
   pointer-events: none;
-  max-width: min(420px, 86vw);
+  overflow: hidden;
 }
 
 .chaos-meme-popup {
+  position: fixed;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 7px 14px;
-  border-radius: 12px;
-  background: rgba(12, 16, 24, 0.90);
-  border: 2px solid #FBBC05;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+  padding: 0;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
   text-align: center;
+  pointer-events: none;
+  max-width: none;
+  opacity: 0.96;
+  transform-origin: center center;
+  transition: opacity 0.16s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.18, 1.25, 0.32, 1);
+}
+
+.chaos-meme-popup.is-hidden {
+  opacity: 0 !important;
+  visibility: hidden;
 }
 
 .chaos-meme-title {
   font-family: var(--font-display);
-  font-size: 15px;
-  font-weight: 800;
-  color: #FFFFFF;
-  letter-spacing: -0.01em;
+  font-size: clamp(30px, 3.25vw, 37px);
+  font-weight: 900;
+  line-height: 1.04;
+  color: var(--rider-title-color, #FF2A85);
+  letter-spacing: -0.025em;
+  text-transform: uppercase;
+  -webkit-text-stroke: 2.2px #060913;
+  paint-order: stroke fill;
+  text-shadow:
+    0 3px 0 #060913,
+    0 5px 14px rgba(0, 0, 0, 0.88),
+    0 0 18px var(--rider-glow-color, rgba(255, 42, 133, 0.85));
+  white-space: nowrap;
 }
 
 .chaos-meme-sub {
-  font-family: var(--font-ui);
-  font-size: 11.5px;
-  font-weight: 600;
-  color: #E2E8F0;
+  font-family: var(--font-display);
+  font-size: clamp(17px, 1.85vw, 22px);
+  font-weight: 800;
+  line-height: 1.1;
+  margin-top: 2px;
+  color: var(--rider-sub-color, #00F5D4);
+  letter-spacing: -0.01em;
+  -webkit-text-stroke: 1.6px #060913;
+  paint-order: stroke fill;
+  text-shadow:
+    0 2px 0 #060913,
+    0 4px 10px rgba(0, 0, 0, 0.88),
+    0 0 12px var(--rider-glow-color, rgba(0, 245, 212, 0.75));
+  white-space: nowrap;
 }
 
 .action-pill.chaos-toggle-pill.is-active {
@@ -1470,5 +1506,14 @@ html:not(.is-virtual-clock) .xray-close-btn:hover {
     transform: scale(0.84);
     transform-origin: top left;
   }
+  .chaos-meme-title {
+    font-size: 24px;
+    -webkit-text-stroke: 1.8px #060913;
+  }
+  .chaos-meme-sub {
+    font-size: 14.5px;
+    -webkit-text-stroke: 1.3px #060913;
+  }
 }
+
 

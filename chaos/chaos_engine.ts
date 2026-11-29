@@ -4,6 +4,7 @@ import {
   CHAOS_STAGE_LABELS,
   STAN_HOME_POS,
   evaluateChaosWaterZone,
+  type AttackImpactEvent,
   type AttackKind,
   type ChaosAudioCue,
   type ChaosEventRecord,
@@ -21,7 +22,7 @@ const TWO_PI = Math.PI * 2.0;
 const SLAM_RADIUS_M = 5.8;
 const LASER_RANGE_M = 45.0;
 const LASER_HALF_WIDTH_M = 2.6;
-const STAN_MOUNT_RADIUS_M = 9.5;
+const STAN_MOUNT_RADIUS_M = 13.5;
 const STAN_STOMP_RADIUS_M = 5.0;
 const DESTRUCTIBLE_RESPAWN_SEC = 11.0;
 
@@ -73,9 +74,11 @@ export class ChaosEngine {
   // Attacks & Slam
   private slamArmed = false;
   private attackAlternate = 0;
+  private nextAttackSeq = 1;
   public activeAttack: AttackKind = "none";
   public attackTimerSec = 0;
-  public attackDurationSec = 0.34;
+  public attackDurationSec = 0.82;
+  public latestAttackImpact: AttackImpactEvent | null = null;
   public slamPulse = 0;
   public slamOriginX = 0;
   public slamOriginY = 0;
@@ -113,6 +116,8 @@ export class ChaosEngine {
   public stanStarFlash = 0;
   public stanNearPrompt = false;
   private stanStepAccumM = 0;
+  public stanThrowTimerSec = 0;
+  private stanThrowBaseYaw = 0;
 
   // Queues consumed by UI, Audio, and Rust Backend Sync
   public readonly pendingEvents: ChaosEventRecord[] = [];
@@ -283,6 +288,7 @@ export class ChaosEngine {
     this.slamArmed = false;
     this.activeAttack = "none";
     this.attackTimerSec = 0;
+    this.latestAttackImpact = null;
     this.slamPulse = 0;
     this.laserActive = false;
     this.laserTimerSec = 0;
@@ -440,14 +446,34 @@ export class ChaosEngine {
     x?: number;
     z?: number;
     yaw?: number;
+    catapultLaunch?: boolean;
+    launchSpeedMps?: number;
+    launchVyMps?: number;
+    launchHeightM?: number;
   } {
     if (!this.enabled) return { changed: false, mounted: false };
 
     if (this.stanState === "mounted") {
       this.stanState = "grounded";
-      this.pushPopup("스탠 하차!", "다시 페달 밟자!", String(this.stage), "#FBBC05");
+      this.stanThrowTimerSec = 0.68;
+      this.stanThrowBaseYaw = this.stanYaw;
+      this.slamArmed = true;
+      const dismountX = this.stanX + Math.sin(this.stanYaw) * 3.8;
+      const dismountZ = this.stanZ - Math.cos(this.stanYaw) * 3.8;
+      this.pendingAudioCues.push({ kind: "stan_orbit", stage: this.stage, intensity: 0.95 });
+      this.pushPopup("스탠 꼬리 홈런 발사!!", "야르~ 인간 탄환 비행!", String(this.stage), "#FF2E93");
       this.snapshot = this.buildSnapshot();
-      return { changed: true, mounted: false };
+      return {
+        changed: true,
+        mounted: false,
+        x: dismountX,
+        z: dismountZ,
+        yaw: this.stanYaw,
+        catapultLaunch: true,
+        launchSpeedMps: 23.5,
+        launchVyMps: 14.2,
+        launchHeightM: 2.55,
+      };
     }
 
     if (this.stanState === "grounded") {
@@ -738,6 +764,18 @@ export class ChaosEngine {
         this.stanScale = 1.0;
         this.stanStarFlash = 0;
       }
+    } else if (this.stanState === "grounded" && this.stanThrowTimerSec > 0) {
+      this.stanThrowTimerSec = Math.max(0, this.stanThrowTimerSec - dt);
+      const u = 1.0 - this.stanThrowTimerSec / 0.68;
+      const whipSpin = Math.sin(u * Math.PI) * 2.75;
+      this.stanYaw = this.stanThrowBaseYaw + whipSpin;
+      this.stanRotX = Math.sin(u * Math.PI) * 0.42;
+      this.stanRotZ = Math.sin(u * Math.PI * 2.0) * 0.18;
+      if (this.stanThrowTimerSec <= 0) {
+        this.stanYaw = this.stanThrowBaseYaw;
+        this.stanRotX = 0;
+        this.stanRotZ = 0;
+      }
     }
 
     // 7. Contact Auto Wing-Slap / Kick against intact destructibles + Stan orbit ram
@@ -751,11 +789,31 @@ export class ChaosEngine {
         const dist = Math.hypot(dx, dz);
         if (dist <= d.radiusM + hitReach) {
           const mode: "wing_slap" | "kick" = this.attackAlternate % 3 === 2 ? "kick" : "wing_slap";
-          this.activeAttack =
-            mode === "kick" ? "kick" : this.attackAlternate % 2 === 0 ? "wing_left" : "wing_right";
+          // Determine side from target lateral relative to hero heading so wing swings toward the struck prop!
+          const rightX = Math.cos(input.headingYaw);
+          const rightZ = Math.sin(input.headingYaw);
+          const sideDot = dx * rightX + dz * rightZ;
+          const wingKind: "wing_left" | "wing_right" =
+            Math.abs(sideDot) > 0.12
+              ? sideDot >= 0
+                ? "wing_right"
+                : "wing_left"
+              : this.attackAlternate % 2 === 0
+                ? "wing_right"
+                : "wing_left";
+          const chosenAttack: "wing_left" | "wing_right" | "kick" = mode === "kick" ? "kick" : wingKind;
+          this.activeAttack = chosenAttack;
           this.attackAlternate += 1;
-          this.attackDurationSec = 0.34;
-          this.attackTimerSec = 0.34;
+          const dur = chosenAttack === "kick" ? 0.56 : 0.82;
+          this.attackDurationSec = dur;
+          this.attackTimerSec = dur;
+          this.latestAttackImpact = {
+            seq: this.nextAttackSeq++,
+            kind: chosenAttack,
+            targetX: d.x,
+            targetY: d.y + 0.55,
+            targetZ: d.z,
+          };
 
           const outX = dist > 0.05 ? dx / dist : fwdX;
           const outZ = dist > 0.05 ? dz / dist : fwdZ;
@@ -1006,9 +1064,10 @@ export class ChaosEngine {
       propellerOmegaOverride: this.propellerOmegaOverride,
       helicopterLiftY: this.helicopterLiftY,
       espressoOverdoseRemainingSec: this.espressoOverdoseRemainingSec,
-      rainbowTrailActive: this.enabled && (this.espressoOverdoseRemainingSec > 0 || this.stage >= 3),
+      rainbowTrailActive: this.enabled && (this.espressoOverdoseRemainingSec > 0 || this.stage >= 2),
       activeAttack: this.activeAttack,
       attackPhase,
+      latestAttackImpact: this.latestAttackImpact,
       slamPulse: this.slamPulse,
       slamOriginX: this.slamOriginX,
       slamOriginY: this.slamOriginY,
